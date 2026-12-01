@@ -129,9 +129,13 @@ async function connectToWhatsApp() {
         const sock = makeWASocket({
             version,
             auth: state,
-            logger: pino({ level: 'silent' }),
-            browser: ['Ubuntu', 'Chrome', '20.0.04'],
+            // Warn-level logs preserve useful WebSocket/handshake errors while
+            // avoiding the very noisy full debug protocol trace.
+            logger: pino({ level: 'warn' }),
+            // Let Baileys use its supported default browser identity.
             markOnlineOnConnect: false,
+            connectTimeoutMs: 60000,
+            defaultQueryTimeoutMs: 60000,
             // ✅ FIX #1: syncFullHistory=false prevents RAM explosion on large accounts
             syncFullHistory: false,
             generateHighQualityLinkPreview: false
@@ -155,25 +159,94 @@ async function connectToWhatsApp() {
         sock.ev.on('messaging-history.set', ({ contacts }) => contacts?.forEach(cacheContact));
 
         // Pairing Code
-        if (runtime.usePairingCode && !sock.authState.creds.registered) {
+        // requestPairingCode() can race the underlying WebSocket handshake.
+        // Wait 5 seconds after Baileys announces that the socket is connecting.
+        const PAIRING_CODE_DELAY_MS = 5000;
+        let pairingCodeRequested = false;
+        let pairingCodeTimer = null;
+        let socketClosed = false;
+
+        const requestPairingCodeOnce = async () => {
+            if (
+                !runtime.usePairingCode ||
+                state.creds.registered ||
+                pairingCodeRequested ||
+                socketClosed ||
+                currentSock !== sock
+            ) return;
+
             const phoneNumber = normalizeNumber(runtime.pairingNumber);
-            if (phoneNumber) {
-                setTimeout(async () => {
-                    try {
-                        const code = await sock.requestPairingCode(phoneNumber);
-                        console.log('--------------------------------------------------');
-                        console.log(`🔑 Your WhatsApp Pairing Code: ${code}`);
-                        console.log('--------------------------------------------------');
-                    } catch (error) {
-                        console.error('Failed to request pairing code:', error);
-                    }
-                }, 3000);
+            if (!phoneNumber || phoneNumber.length < 7) {
+                console.error('❌ Invalid pairing number. Enter the country code and number, digits only.');
+                return;
             }
-        }
+
+            pairingCodeRequested = true;
+            const previousMe = state.creds.me;
+            const previousPairingCode = state.creds.pairingCode;
+
+            try {
+                console.log('🔐 Requesting WhatsApp pairing code...');
+                const code = await sock.requestPairingCode(phoneNumber);
+                console.log('--------------------------------------------------');
+                console.log(`🔑 Your WhatsApp Pairing Code: ${code}`);
+                console.log('📱 WhatsApp → Settings → Linked Devices → Link with phone number');
+                console.log('--------------------------------------------------');
+            } catch (error) {
+                // requestPairingCode() emits creds.update before sending its
+                // request. If sending fails, restore the unregistered creds.
+                if (!state.creds.registered) {
+                    if (previousMe === undefined) delete state.creds.me;
+                    else state.creds.me = previousMe;
+
+                    if (previousPairingCode === undefined) delete state.creds.pairingCode;
+                    else state.creds.pairingCode = previousPairingCode;
+
+                    try { await saveCreds(); } catch (saveError) {
+                        console.error('⚠️ Could not restore credentials after pairing failure:', saveError.message);
+                    }
+                }
+
+                const statusCode = error?.output?.statusCode || error?.statusCode || 'unknown';
+                console.error(`❌ Failed to request pairing code (status ${statusCode}):`, error?.message || error);
+                if (error?.stack) console.error(error.stack);
+                console.error('The WhatsApp WebSocket was not open when the pairing request was sent.');
+
+                // Ensure the normal connection.close handler runs and schedules
+                // a clean new socket instead of retrying on this closed socket.
+                try { sock.end?.(error); } catch (endError) {
+                    console.error('⚠️ Could not close failed socket:', endError.message);
+                }
+            }
+        };
+
+        const schedulePairingCodeRequest = () => {
+            if (
+                !runtime.usePairingCode ||
+                state.creds.registered ||
+                pairingCodeRequested ||
+                pairingCodeTimer ||
+                socketClosed
+            ) return;
+
+            console.log('⏳ Waiting 5 seconds for WhatsApp WebSocket to become ready...');
+            pairingCodeTimer = setTimeout(() => {
+                pairingCodeTimer = null;
+                void requestPairingCodeOnce();
+            }, PAIRING_CODE_DELAY_MS);
+        };
 
         // Connection
         sock.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update;
+
+            if (
+                runtime.usePairingCode &&
+                !state.creds.registered &&
+                (connection === 'connecting' || Boolean(qr))
+            ) {
+                schedulePairingCodeRequest();
+            }
 
             // QR Code
             if (qr && !runtime.usePairingCode) {
@@ -182,9 +255,17 @@ async function connectToWhatsApp() {
             }
 
             if (connection === 'close') {
+                socketClosed = true;
+                if (pairingCodeTimer) {
+                    clearTimeout(pairingCodeTimer);
+                    pairingCodeTimer = null;
+                }
+
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-                console.log(`[!] Connection lost (${statusCode}). Reconnecting in 5s...`);
+                const disconnectMessage = lastDisconnect?.error?.message || 'No error message';
+                console.log(`[!] Connection lost (${statusCode}): ${disconnectMessage}. Reconnecting in 5s...`);
+                if (lastDisconnect?.error) console.error('Disconnect details:', lastDisconnect.error);
 
                 // ✅ FIX #1: Reset flag, schedule reconnect safely
                 isConnecting = false;
@@ -320,41 +401,75 @@ async function connectToWhatsApp() {
 }
 
 // ============================================================
-// Main entry — session එක තියෙනවා නම් prompt skip කරන්න
+// Main entry — only a REGISTERED session should skip pairing setup.
+// requestPairingCode() writes partial credentials before the phone confirms
+// the link, so the mere presence of creds.json does NOT mean login succeeded.
 // ============================================================
 const SETTINGS_FILE = './session/settings.json';
+const CREDS_FILE = './session/creds.json';
+
+function readJsonFile(filePath) {
+    try {
+        if (fs.existsSync(filePath)) {
+            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        }
+    } catch (error) {
+        console.error(`⚠️ Could not read ${filePath}:`, error.message);
+    }
+    return {};
+}
+
+function hasRegisteredSession() {
+    const creds = readJsonFile(CREDS_FILE);
+    return creds.registered === true;
+}
 
 (async () => {
-    if (fs.existsSync('./session/creds.json')) {
-        // ✅ Session තියෙනවා — prompt skip, saved settings load කරන්න
-        let saved = {};
-        try {
-            if (fs.existsSync(SETTINGS_FILE)) {
-                saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-            }
-        } catch (e) {
-            console.error('⚠️ Could not read settings.json:', e.message);
-        }
+    const saved = readJsonFile(SETTINGS_FILE);
 
-        console.log('✅ Existing session found — loading saved settings');
+    if (hasRegisteredSession()) {
+        console.log('✅ Registered WhatsApp session found — loading saved settings');
         runtime = {
             usePairingCode: false,
             pairingNumber: null,
-            allowedUsers: Array.isArray(saved.allowedUsers) ? saved.allowedUsers : []
+            allowedUsers: Array.isArray(saved.allowedUsers) ? saved.allowedUsers : [],
+            ownerNumber: null
         };
     } else {
-        // පළමු වතාවට — terminal prompt එකේ විදිහටම
-        runtime = await promptSetup();
+        // An unregistered creds.json can be left behind by an interrupted
+        // pairing attempt. Reuse the saved setup instead of mistaking it for
+        // a completed login and silently disabling pairing mode.
+        const hasSavedSetup = saved.setupComplete === true;
+        const hasEnvironmentSetup =
+            process.env.USE_PAIRING_CODE !== undefined ||
+            process.env.PAIRING_NUMBER !== undefined ||
+            process.env.ALLOWED_USERS !== undefined;
 
-        // ✅ Prompt එකෙන් ආපු settings save කරන්න
+        if (hasEnvironmentSetup) {
+            runtime = await promptSetup();
+        } else if (hasSavedSetup) {
+            runtime = {
+                usePairingCode: saved.usePairingCode === true,
+                pairingNumber: saved.pairingNumber || null,
+                allowedUsers: Array.isArray(saved.allowedUsers) ? saved.allowedUsers : [],
+                ownerNumber: null
+            };
+            console.log('ℹ️ Incomplete WhatsApp pairing session found — retrying saved setup.');
+        } else {
+            runtime = await promptSetup();
+        }
+
         try {
             fs.mkdirSync('./session', { recursive: true });
             fs.writeFileSync(SETTINGS_FILE, JSON.stringify({
+                setupComplete: true,
+                usePairingCode: runtime.usePairingCode === true,
+                pairingNumber: runtime.pairingNumber || null,
                 allowedUsers: runtime.allowedUsers || []
             }, null, 2));
-            console.log(`💾 Saved settings → ${SETTINGS_FILE}`);
-        } catch (e) {
-            console.error('⚠️ Could not save settings.json:', e.message);
+            console.log(`💾 Saved setup → ${SETTINGS_FILE}`);
+        } catch (error) {
+            console.error('⚠️ Could not save settings.json:', error.message);
         }
     }
 

@@ -4,7 +4,7 @@
 
 **A lightweight, RAM-aware WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys)**
 
-![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
 ![Baileys](https://img.shields.io/badge/Baileys-7.0--rc-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)
 
 _📥 Direct downloads • ⚡ Priority queue • 🧠 Smart RAM protection • 🔐 Auto owner detection_
@@ -41,7 +41,7 @@ _📥 Direct downloads • ⚡ Priority queue • 🧠 Smart RAM protection • 
 
 ## 🚀 Quick Start
 
-**Prerequisites:** Node.js v18+ and an active WhatsApp account.
+**Prerequisites:** Node.js v20+ and an active WhatsApp account.
 
 ```bash
 git clone https://github.com/Oska2007/Oska-x-whatsApp-bot.git
@@ -267,7 +267,10 @@ rm -rf session && npm start
 ```
 
 **❌ Pairing code never appears**
-Empty `pairingNumber` with `usePairingCode: true`. Set a real number or switch to QR mode.
+Use Node.js 20 or newer and enter the phone number with its country code (digits only). The code is requested when Baileys reports `connection: "connecting"`, not after a fixed timer. Check the terminal for the full pairing error.
+
+**❌ Pairing was interrupted and it will not ask again**
+An unfinished pairing attempt may leave `session/creds.json` behind. This version checks `creds.json` for `registered: true` instead of assuming that every existing credentials file is a completed session. It also reuses the saved pairing setup. To start completely fresh, stop the bot and run `rm -rf session`, then start it again.
 
 **❌ Railway deploy hangs**
 No TTY. Use environment variables instead of the interactive prompt.
