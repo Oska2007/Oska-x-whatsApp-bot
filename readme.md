@@ -2,12 +2,12 @@
 
 # 🤖 Baileys Assistant Bot
 
-**A lightweight, RAM-aware WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys)**
+**A lightweight, disk-aware WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys)**
 
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
-![Baileys](https://img.shields.io/badge/Baileys-7.0--rc-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)
+![Baileys](https://img.shields.io/badge/Baileys-7.0.0-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)
 
-_📥 Direct downloads • ⚡ Priority queue • 🧠 Smart RAM protection • 🔐 Auto owner detection_
+_📥 Streamed downloads • ⚡ Priority queue • 💽 Disk-space protection • 🔐 Auto owner detection_
 
 </div>
 
@@ -30,12 +30,12 @@ _📥 Direct downloads • ⚡ Priority queue • 🧠 Smart RAM protection • 
 
 |                        |                                                           |
 | ---------------------- | --------------------------------------------------------- |
-| 📥 **Smart Downloads** | Direct links with real-time RAM validation                |
+| 📥 **Smart Downloads** | Streamed downloads with disk-space checks                  |
 | ⚡ **Priority Queue**  | Reorder or fast-track downloads anytime                   |
 | 🔐 **Flexible Auth**   | Interactive prompt, owner-only, or whitelist              |
 | 🎯 **LID Resolution**  | Works with phone numbers **or** LIDs                      |
 | ☁️ **Cloud-Ready**     | Environment variable support for Railway / Koyeb / Render |
-| 🖥️ **System Info**     | OS, RAM, CPU, and uptime at a glance                      |
+| 🖥️ **System Info**     | OS, RAM, swap, disk, CPU, and uptime at a glance          |
 
 ---
 
@@ -165,6 +165,7 @@ npm start
 | **`.menu`**      | Show command menu                     |
 | **`.fw <jids>`** | Forward a replied message without tag |
 | **`.jid`**       | Show current chat JID                 |
+| **`.restart`**   | Cancel all jobs, clear this bot's temp files, and restart through PM2 (owner only; session is kept) |
 | **`.sys`**       | Show OS, RAM, CPU, uptime             |
 
 ### 💡 Examples
@@ -219,22 +220,23 @@ Modern WhatsApp uses **LIDs** (`102404955582676@lid`) instead of raw phone numbe
 3. **Contacts sync** — background population
 4. **Manual `config.lidMapping`** — emergency fallback
 
-### 💾 RAM-Aware Downloads
+### 💾 Streamed Large-File Downloads
 
-Every download checks free RAM in real time:
+Downloads are streamed from the source URL to a temporary file. The bot does not load the complete file into RAM and does not reject a file just because its size is larger than currently free RAM or swap. Only one download/upload job runs at a time.
 
-```text
-Safe Limit = Free RAM − 150 MB (safety buffer)
+Before downloading, the bot checks free disk space on both the download folder and the OS temporary folder. Baileys 7 creates an encrypted temporary copy while the original downloaded file is still present, so when both folders are on the same filesystem the bot needs space for approximately **two copies of the file plus a safety reserve**. The default reserve is 256 MB. It checks disk space again while downloading and immediately before WhatsApp upload.
+
+Optional environment settings:
+
+```env
+MIN_FREE_DISK_MB=256
+DOWNLOAD_DISK_CHECK_MB=32
+DOWNLOAD_TIMEOUT_MS=0
 ```
 
-Files exceeding this are **auto-blocked** to prevent server crashes.
+`MIN_FREE_DISK_MB` controls the free-space reserve (minimum accepted value: 64 MB). `DOWNLOAD_DISK_CHECK_MB` controls how often free disk space is rechecked while streaming. `DOWNLOAD_TIMEOUT_MS=0` means no fixed Axios download timeout. Use a larger disk rather than reducing the safety reserve for very large files.
 
-| Free RAM | Max Download |
-| -------- | ------------ |
-| 2 GB     | ~1.85 GB     |
-| 1 GB     | ~850 MB      |
-| 500 MB   | ~350 MB      |
-| 100 MB   | ❌ Blocked   |
+The `.sys` command reports physical RAM, swap, and free disk separately. Swap does not increase filesystem capacity; the downloaded file and Baileys encrypted upload copy must fit on disk. Each PM2 bot instance now has its own isolated download and Baileys temp folders. A WhatsApp `.restart` command cancels that instance's active download/upload, drops every queued job, stops in-flight CineSubz preparation, clears its own temporary job files, and then exits so PM2 can start it again. Other PM2 bot instances' temp folders and the `session/` login data are not deleted. Startup also clears leftover temp files belonging to that same PM2 instance.
 
 ---
 
@@ -247,7 +249,7 @@ baileys-assistant-bot/
 ├── package.json
 ├── lib/
 │   ├── startup.js            # Interactive setup prompt
-│   ├── utils.js              # RAM, formatting, OS helpers
+│   ├── utils.js              # Disk, swap, formatting, OS helpers
 │   └── downloader.js         # Queue processor
 ├── handlers/
 │   └── commandHandler.js     # Command dispatcher
@@ -279,7 +281,10 @@ No TTY. Use environment variables instead of the interactive prompt.
 Wait 2–3 minutes for contacts sync. The **owner always works**; only whitelist users are affected by LID delay.
 
 **❌ Command not working**
-Check the [Commands](#-commands) section for the correct command names.
+Check the [Commands](#-commands) section for the correct command names. The `.restart` command is owner-only and requires PM2 supervision; it cancels all jobs for this bot instance, removes its isolated temporary job files, then exits so PM2 starts it again. The `session/` login data is preserved.
+
+**❌ Large files are rejected**
+Check `df -h` on the VPS. The download and WhatsApp upload temporarily need two file copies on the same filesystem, plus the configured disk reserve. Increase disk space before reducing `MIN_FREE_DISK_MB`.
 
 **❌ EMFILE: too many open files**
 File handle leak from aborted downloads. Ensure `downloader.js` calls `writer.destroy()` in the abort / error / `finally` paths.

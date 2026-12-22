@@ -8,10 +8,16 @@ import qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import config from './config.js';
-import { formatBytes, getMaxAllowedDownloadSize } from './lib/utils.js';
+import { formatBytes, getDiskSpaceInfo } from './lib/utils.js';
 import { handleCommand } from './handlers/commandHandler.js';
+import {
+    handleCineSubzMessage,
+    getCinesubzConversationKey
+} from './handlers/cinesubzHandler.js';
 import { promptSetup } from './lib/startup.js';
+import { TEMP_DIR, clearOwnTemporaryFiles, isShuttingDown } from './lib/downloader.js';
 
 // ============================================================
 // Global Error Handlers
@@ -24,22 +30,16 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // ============================================================
-// ✅ FIX #2: Cleanup temp folder on startup
+// Clean this PM2 instance's own job folders on startup.
+// Downloads and Baileys encrypted-upload temp files are isolated by PM2 id,
+// so restarting one bot never deletes another bot instance's active files.
+// WhatsApp session files are stored separately and are never touched here.
 // ============================================================
-const TEMP_DIR = './temp';
-if (fs.existsSync(TEMP_DIR)) {
-    let cleaned = 0;
-    try {
-        for (const file of fs.readdirSync(TEMP_DIR)) {
-            try {
-                fs.unlinkSync(path.join(TEMP_DIR, file));
-                cleaned++;
-            } catch (e) {}
-        }
-        if (cleaned > 0) console.log(`🧹 Cleaned ${cleaned} old temp file(s) on startup`);
-    } catch (e) {
-        console.error('⚠️ Temp cleanup failed:', e.message);
-    }
+try {
+    await clearOwnTemporaryFiles();
+    console.log(`🧹 Cleared this bot instance's temporary job folders: ${TEMP_DIR}`);
+} catch (error) {
+    console.error('⚠️ Temp cleanup failed:', error.message);
 }
 
 // ============================================================
@@ -99,6 +99,7 @@ async function resolvePN(sock, lidJid) {
 }
 
 async function connectToWhatsApp() {
+    if (isShuttingDown()) return;
     // ✅ Guard: already connecting → skip duplicate invocation
     if (isConnecting) {
         console.log('[!] Already connecting, skipping duplicate call');
@@ -267,8 +268,12 @@ async function connectToWhatsApp() {
                 console.log(`[!] Connection lost (${statusCode}): ${disconnectMessage}. Reconnecting in 5s...`);
                 if (lastDisconnect?.error) console.error('Disconnect details:', lastDisconnect.error);
 
-                // ✅ FIX #1: Reset flag, schedule reconnect safely
+                // Do not reconnect while a WhatsApp-triggered clean restart is underway.
                 isConnecting = false;
+                if (isShuttingDown()) {
+                    console.log('[Restart] WhatsApp socket closed for clean restart; reconnect suppressed.');
+                    return;
+                }
 
                 if (shouldReconnect) {
                     reconnectTimer = setTimeout(() => {
@@ -288,14 +293,15 @@ async function connectToWhatsApp() {
                 const ownerJid = sock.user?.id || '';
                 runtime.ownerNumber = jidToDigits(ownerJid);
 
-                const ram = getMaxAllowedDownloadSize();
+                const disk = await getDiskSpaceInfo('./temp');
                 const line = '═'.repeat(55);
 
                 console.log(`\n\x1b[32m${line}\x1b[0m`);
                 console.log(`\x1b[1m\x1b[32m  ✅ ${config.botName || 'Bot'} — CONNECTED\x1b[0m`);
                 console.log(`\x1b[32m${line}\x1b[0m`);
-                console.log(`  🧠  Free RAM       : \x1b[36m${formatBytes(ram.freeRamBytes)}\x1b[0m`);
-                console.log(`  📥  Max Download   : \x1b[36m${formatBytes(ram.maxDownloadBytes)}\x1b[0m`);
+                console.log(`  🧠  Free RAM       : \x1b[36m${formatBytes(os.freemem())}\x1b[0m`);
+                console.log(`  💽  Free Disk      : \x1b[36m${formatBytes(disk.freeBytes)}\x1b[0m`);
+                console.log(`  🛡️  Disk Reserve   : \x1b[36m${formatBytes(disk.reserveBytes)}\x1b[0m`);
                 console.log(`\x1b[32m${line}\x1b[0m`);
                 console.log(`  📌  Prefix         : \x1b[33m${config.prefix}\x1b[0m`);
                 console.log(`  🔑  Method         : \x1b[33m${runtime.usePairingCode ? 'Pairing Code' : 'QR Code'}\x1b[0m`);
@@ -315,7 +321,7 @@ async function connectToWhatsApp() {
 
         // Messages
         sock.ev.on('messages.upsert', async ({ messages, type }) => {
-            if (type !== 'notify') return;
+            if (isShuttingDown() || type !== 'notify') return;
             await sock.sendPresenceUpdate('unavailable');
 
             const msg = messages[0];
@@ -378,9 +384,16 @@ async function connectToWhatsApp() {
                                     msg.message.imageMessage?.caption ||
                                     msg.message.videoMessage?.caption || '';
 
-                if (!textMessage.startsWith(config.prefix)) return;
+                // Bare CineSubz links open the quality picker; a numeric reply
+                // selects an option from that chat's pending menu. Normal bot
+                // commands keep their existing "." prefix.
+                if (!textMessage.startsWith(config.prefix)) {
+                    const conversationKey = getCinesubzConversationKey(from, msg);
+                    await handleCineSubzMessage(sock, msg, from, textMessage, conversationKey);
+                    return;
+                }
 
-                await handleCommand(sock, msg, from, textMessage);
+                await handleCommand(sock, msg, from, textMessage, { isOwner: Boolean(isOwner || msg.key.fromMe) });
 
             } catch (cmdError) {
                 console.error(`❌ Command error:`, cmdError);

@@ -1,18 +1,21 @@
 {
   "name": "baileys-whatsapp-bot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "WhatsApp Bot using Baileys Library",
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0",
     "axios": "^1.7.9",
+    "cheerio": "^1.2.0",
     "file-type": "^22.0.2",
     "mime-types": "^3.0.2",
     "pino": "^9.6.0",
-    "qrcode-terminal": "^0.12.0"
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.3"
   }
 }

@@ -1,12 +1,96 @@
 import { generateWAMessageFromContent } from '@whiskeysockets/baileys';
 import os from 'os';
+import fs from 'fs';
+import path from 'path';
 import config from '../config.js';
-import { getFileMetaData, getMaxAllowedDownloadSize, formatBytes, getDetailedOS } from '../lib/utils.js';
-import { downloadQueue, processQueue, isProcessingQueue } from '../lib/downloader.js';
+import { getFileMetaData, formatBytes, getDetailedOS, getDiskSpaceInfo, getSwapMemoryInfo } from '../lib/utils.js';
+import { downloadQueue, processQueue, isProcessingQueue, checkDownloadDiskCapacity, isShuttingDown, stopAllDownloadJobs } from '../lib/downloader.js';
+import { clearCineSubzState } from './cinesubzHandler.js';
+import { abortCineSubzResolver } from '../lib/cinesubzResolver.js';
 
-export async function handleCommand(sock, msg, from, textMessage) {
+const restartLockPath = path.join(
+    os.tmpdir(),
+    `oska-whatsapp-restart-${Buffer.from(process.cwd()).toString('hex').slice(0, 20)}.lock`
+);
+
+function acquireRestartLock() {
+    try {
+        const fd = fs.openSync(restartLockPath, 'wx', 0o600);
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, requestedAt: Date.now() }));
+        fs.closeSync(fd);
+        return true;
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        try {
+            const stats = fs.statSync(restartLockPath);
+            // Treat a lock left by a crashed process as stale after 60 seconds.
+            if (Date.now() - stats.mtimeMs > 60_000) {
+                fs.unlinkSync(restartLockPath);
+                return acquireRestartLock();
+            }
+        } catch (statError) {
+            if (statError.code === 'ENOENT') return acquireRestartLock();
+            throw statError;
+        }
+        return false;
+    }
+}
+
+function formatDiskLimitMessage(fileName, fileSize, disk) {
+    return `❌ *Not Enough Disk Space*\n\n📄 *File:* ${fileName}\n📊 *File Size:* ${fileSize}\n💽 *Free Disk:* ${formatBytes(disk.freeBytes)}\n🛡️ *Required (including safety reserve):* ${formatBytes(disk.requiredBytes)}\n\n_Delete old files or increase VPS storage, then try again._`;
+}
+
+export async function handleCommand(sock, msg, from, textMessage, { isOwner = false } = {}) {
     const command = textMessage.slice(config.prefix.length).trim().split(' ')[0].toLowerCase();
     const args = textMessage.trim().split(/ +/).slice(1);
+
+    if (isShuttingDown() && command !== 'restart') return;
+
+    // --- OWNER COMMAND: Restart the PM2-managed bot (.restart) ---
+    if (command === 'restart') {
+        if (!isOwner) {
+            await sock.sendMessage(from, { text: '⛔ Only the bot owner can restart this bot.' }, { quoted: msg });
+            return;
+        }
+
+        // This VPS deployment is supervised by PM2. A clean process exit makes
+        // PM2 start this same bot process again without deleting its session.
+        const isPm2Managed = process.env.pm_id !== undefined || Boolean(process.env.PM2_HOME);
+        if (!isPm2Managed) {
+            await sock.sendMessage(from, { text: '⚠️ PM2 supervision was not detected. I will not exit because an automatic restart is not guaranteed.' }, { quoted: msg });
+            return;
+        }
+
+        if (!acquireRestartLock()) {
+            await sock.sendMessage(from, { text: '♻️ A restart is already in progress.' }, { quoted: msg });
+            return;
+        }
+
+        await sock.sendMessage(from, {
+            text: '♻️ *Clean restart requested.*\n\nI am cancelling the active download/upload, removing every queued job, and clearing this bot instance\'s temporary job files. Your WhatsApp login session will be kept.'
+        }, { quoted: msg });
+        console.log(`[Owner] Clean restart requested from WhatsApp (PM2 id ${process.env.pm_id}).`);
+
+        // Let the acknowledgement leave the socket before aborting transfers.
+        setTimeout(async () => {
+            try {
+                clearCineSubzState();
+                abortCineSubzResolver();
+                const result = await stopAllDownloadJobs({ sock, timeoutMs: 12_000 });
+                console.log(
+                    `[Restart] Cleanup finished. Cancelled ${result.cancelledJobs} queued/active job(s). ` +
+                    `Processor timeout: ${result.timedOut ? 'yes' : 'no'}.`
+                );
+            } catch (error) {
+                console.error('[Restart] Clean shutdown error:', error?.stack || error?.message || error);
+            } finally {
+                // PM2 restarts this process automatically. The session directory
+                // is deliberately not touched by the cleanup routine.
+                setTimeout(() => process.exit(0), 350);
+            }
+        }, 500);
+        return;
+    }
 
     // --- COMMAND 1: Help Menu (.menu) ---
     if (command === 'menu') {
@@ -31,6 +115,8 @@ export async function handleCommand(sock, msg, from, textMessage) {
             `└ Forward a replied message without the "Forwarded" tag.\n\n` +
             `📌 *${config.prefix}jid*\n` +
             `└ View the current chat JID address.\n\n` +
+            `🔒 *${config.prefix}restart* (owner only)\n` +
+            `└ Restart the bot through PM2 without removing its WhatsApp session.\n\n` +
             `🖥️ *${config.prefix}sys*\n` +
             `└ View hosting platform OS, RAM usage, CPU, and Node.js details.\n\n` +
             `📜 *${config.prefix}menu*\n` +
@@ -54,16 +140,15 @@ export async function handleCommand(sock, msg, from, textMessage) {
         await sock.sendMessage(from, { react: { text: '🔍', key: msg.key } });
 
         const { fileName: tempName, fileSize, sizeInBytes } = await getFileMetaData(url);
-        const { freeRamBytes, maxDownloadBytes } = getMaxAllowedDownloadSize();
-
-        if (sizeInBytes > 0 && sizeInBytes > maxDownloadBytes) {
+        if (isShuttingDown()) return;
+        const disk = await checkDownloadDiskCapacity(sizeInBytes);
+        if (!disk.sufficient) {
             await sock.sendMessage(from, { react: { text: '❌', key: msg.key } });
-            await sock.sendMessage(from, { 
-                text: `❌ *File Size Exceeds Free RAM!*\n\n📄 *File Name:* ${tempName}\n📊 *File Size:* ${fileSize}\n🧠 *Current Free RAM:* ${formatBytes(freeRamBytes)}\n⚠️ *Safe Download Limit:* ${formatBytes(maxDownloadBytes)}\n\n_This file was automatically blocked to prevent server Out of Memory and bot crash._` 
-            }, { quoted: msg });
+            await sock.sendMessage(from, { text: formatDiskLimitMessage(tempName, fileSize, disk) }, { quoted: msg });
             return;
         }
 
+        if (isShuttingDown()) return;
         downloadQueue.push({
             url,
             from,
@@ -123,16 +208,15 @@ export async function handleCommand(sock, msg, from, textMessage) {
             await sock.sendMessage(from, { react: { text: '🔍', key: msg.key } });
 
             const { fileName: tempName, fileSize, sizeInBytes } = await getFileMetaData(url);
-            const { freeRamBytes, maxDownloadBytes } = getMaxAllowedDownloadSize();
-
-            if (sizeInBytes > 0 && sizeInBytes > maxDownloadBytes) {
+            if (isShuttingDown()) return;
+            const disk = await checkDownloadDiskCapacity(sizeInBytes);
+            if (!disk.sufficient) {
                 await sock.sendMessage(from, { react: { text: '❌', key: msg.key } });
-                await sock.sendMessage(from, { 
-                    text: `❌ *File Size Exceeds Free RAM!*\n\n📄 *File Name:* ${tempName}\n📊 *File Size:* ${fileSize}\n🧠 *Current Free RAM:* ${formatBytes(freeRamBytes)}\n⚠️ *Safe Download Limit:* ${formatBytes(maxDownloadBytes)}\n\n_This file was automatically blocked to prevent server Out of Memory and bot crash._` 
-                }, { quoted: msg });
+                await sock.sendMessage(from, { text: formatDiskLimitMessage(tempName, fileSize, disk) }, { quoted: msg });
                 return;
             }
 
+            if (isShuttingDown()) return;
             const priorityTask = {
                 url,
                 from,
@@ -305,6 +389,8 @@ export async function handleCommand(sock, msg, from, textMessage) {
         const ramUsedByBot = formatBytes(process.memoryUsage().rss);
         const freeRamSys = formatBytes(os.freemem());
         const totalSysRam = formatBytes(os.totalmem());
+        const swap = getSwapMemoryInfo();
+        const disk = await getDiskSpaceInfo();
         
         const botUptimeSeconds = Math.floor(process.uptime());
         const days = Math.floor(botUptimeSeconds / (3600 * 24));
@@ -325,6 +411,8 @@ export async function handleCommand(sock, msg, from, textMessage) {
                         `🟢 *Node.js Version:* ${process.version}\n` +
                         `💾 *Bot RAM Usage:* ${ramUsedByBot}\n` +
                         `🧠 *Free Server RAM:* ${freeRamSys} / Total: ${totalSysRam}\n` +
+                        `🔁 *Swap Used:* ${formatBytes(swap.usedBytes)} / Total: ${formatBytes(swap.totalBytes)}\n` +
+                        `💽 *Free Disk:* ${formatBytes(disk.freeBytes)} (safety reserve: ${formatBytes(disk.reserveBytes)})\n` +
                         `⏱️ *Bot Runtime:* ${uptimeFormatted}`;
 
         await sock.sendMessage(from, { text: sysInfo }, { quoted: msg });
