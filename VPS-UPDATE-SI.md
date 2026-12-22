@@ -1,6 +1,6 @@
-# WhatsApp Bot v6 – VPS Update Guide (සිංහල)
+# WhatsApp Bot v7 – VPS Update Guide (සිංහල)
 
-මෙම update එක CineSubz Season processing, HTML file validation, one-upload media relay සහ destination completion summaries යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
+මෙම update එක CineSubz Season processing, queue/progress visibility, WhatsApp upload timeout handling සහ group completion messages යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා. එකම `session/` folder එකට PM2 processes දෙකක් run කරන්න එපා; ඒවාට වෙන වෙනම in-memory queues තියෙන නිසා `.q` වෙනත් process එකේ queue එක පෙන්විය හැකියි.
 
 ## මේ update එකේ වෙනස්කම්
 
@@ -15,7 +15,10 @@
 - එකම quality එකට CineSubz එකෙන් multiple server links ලබාදුන්නොත් primary link fail වුණාම alternate linksත් උත්සාහ කරනවා.
 - Ownerට එකවර phone/LID/group JID 20ක් දක්වා season media යවන්න පුළුවන්. එක් episode එක download කරන්නේ එක්වරක් පමණයි. පළමු සාර්ථක destination එකට upload/encrypt කළ පසු එම media payload එක නැවත upload නොකර raw relay එකෙන් අනෙක් JID/group වෙත යවනවා. මේක සාමාන්‍ය WhatsApp Forward ක්‍රියාව නොවන නිසා `Forwarded` tag එකක් එකතු කරන්නේ නැහැ.
 - Raw relay එක අසාර්ථක/unsupported නම් අදාළ destination එකට පමණක් direct upload fallback එකක් කරනවා.
-- Destination JID/group වලට files අතරතුර progress/error/caption messages යවන්නේ නැහැ. Season එක අවසානයේ එක් එක් destination එකට `Complete Season N` හෝ partial summary එකක් සහ එම chat එකට ලැබුණු file ගණන යවනවා. Request කළ chat එක destination එකක් නොවේ නම් ඒකටත් මුළු ප්‍රතිඵල සහ technical failure details සහිත consolidated summary එකක් යවනවා.
+- Destination group chats වලට Season එක අවසානයේ පමණක් `*Season 01✅*` (සාර්ථක) හෝ `*Season 01⚠️*` (partial) යන කෙටි message එක පමණක් යවනවා. Personal JID destinations වලට media files පමණයි. Full counts, errors සහ technical details මුල් request chat එකට පමණක් යවනවා.
+- `.q` දැන් active job එක වෙනම පෙන්වනවා; URL resolving, download, verifying, encrypt/upload, relay සහ finalizing stages පෙන්වනවා. Active job එක temporary queue array එකෙන් ඉවත් වුණත් `.q`/`.du` එකෙන් පෙනෙනවා.
+- `.du` download progress, speed සහ ETA පෙන්වනවා. WhatsApp upload percentage Baileys එකෙන් ලබාගත නොහැකි නිසා current destination, delivery index සහ upload stage පෙන්වනවා.
+- Baileys media upload එක සඳහා default 10-minute socket no-activity timeout එකක් සහ retry attempts 3ක් යොදා තිබෙනවා. ඒ නිසා socket/media host එක නිහඬව hang වුණොත් queue එක අසීමිත කාලයක් block නොවී error එකක් වාර්තා වෙනවා.
 - CineSubz links සඳහා `.cine <link>` command එක යොදාගන්න.
 
 ## 1. VS Code / GitHub Update
@@ -35,7 +38,7 @@ git status
 `git status` එකේ `.env`, `session`, `node_modules` හෝ private credentials staged වෙලා නැති බව බලන්න. ඉන්පසු:
 
 ```powershell
-git commit -m "Improve CineSubz season retries and JID media delivery"
+git commit -m "Improve CineSubz queue visibility and upload reliability"
 git push origin main
 ```
 
@@ -50,7 +53,7 @@ pm2 show wa-bot
 pm2 status
 ```
 
-`exec cwd` එක `~/Oska-x-whatsApp-bot` බව තහවුරු කරන්න. `wa-bot-2` process එකත් තිබේ නම් එහි `exec cwd` පරීක්ෂා කරන්න. එයත් මේ folder එක සහ එකම `session/` folder එක භාවිත කරනවා නම් duplicate process එකක් ලෙස ක්‍රියාත්මක නොකරන්න; update කිරීමට පෙර ඒ process එකත් stop කරන්න. Bot එක active download/upload එකක් කරන අතරතුර update කරන්න එපා.
+`exec cwd` එක `~/Oska-x-whatsApp-bot` බව තහවුරු කරන්න. `wa-bot-2` process එකත් තිබේ නම් එහි `exec cwd` පරීක්ෂා කරන්න. එයත් මේ folder එක සහ එකම `session/` folder එක භාවිත කරනවා නම් ඒ duplicate process එක `pm2 stop wa-bot-2` මඟින් නවත්වන්න. ඒ දෙකම එකම WhatsApp session එකට connect කරලා තබන්න එපා; process දෙකකට queues වෙන වෙනම තියෙන නිසා `.q`/`.du` output එක වැරදි process එකෙන් ලැබෙන්න පුළුවන්. වෙනම bot account එකක් run කරනවා නම් පමණක් වෙනම project copy/session එකක් භාවිත කරන්න. Bot එක active download/upload එකක් කරන අතරතුර update කරන්න එපා.
 
 ```bash
 BACKUP="$HOME/wabot-code-backup-$(date +%Y%m%d-%H%M%S)"
@@ -64,6 +67,8 @@ echo "Backup created: $BACKUP"
 ```bash
 cd ~/Oska-x-whatsApp-bot
 pm2 stop wa-bot
+# If wa-bot-2 uses the same exec cwd/session folder, stop it too:
+# pm2 stop wa-bot-2
 
 git status --short
 ```
@@ -71,7 +76,7 @@ git status --short
 `package-lock.json` එකේ පමණක් VPS-local changes තිබුණොත්, backup කරලා tracked version එකට පමණක් ආපසු ගන්න:
 
 ```bash
-cp package-lock.json "$HOME/package-lock-before-cinesubz-v4-$(date +%Y%m%d-%H%M%S).json"
+cp package-lock.json "$HOME/package-lock-before-cinesubz-v7-$(date +%Y%m%d-%H%M%S).json"
 git restore package-lock.json
 ```
 
@@ -130,9 +135,33 @@ Season menu එකේ `1` වගේ season choice එකක් යවන්න. 
 
 මෙහි `2` යනු quality menu එකේ දෙවැනි quality එකයි. JID කිහිපයක් comma හෝ space වලින් වෙන් කරන්න. Duplicate JID ඉවත් වෙනවා; උපරිම unique JID 20යි. JID ලැයිස්තුවක් දාන්න පුළුවන් Ownerට පමණයි.
 
-Destination JID/group වලට episodes `S02E01 - ...`, `S02E02 - ...` ලෙස පිළිවෙළට ලැබෙනවා. පළමු JID එකට media upload එක කළ පසු ඉතිරි JID/group වලට එම media payload එක forwarding metadata නැතිව relay කරනවා; සාමාන්‍ය `Forwarded` tag එකක් නොදැමීමට එය සකස් කරලා තියෙනවා. Relay එක fail වුණොත් අදාළ chat එකට direct upload fallback එකක් යනවා. Files අතරතුර captions, quoted messages, progress හෝ per-episode error messages යවන්නේ නැහැ. Season එක අවසානයේ එක් එක් destination JID/group එකට `Complete Season 2 delivered` හෝ partial result එකක් සහ තමන්ට ලැබුණු file ගණන යවනවා. Request කළ මුල් chat එක destination list එකේ නැත්නම් එයටත් consolidated summary එකක් ලැබෙනවා.
+Destination JID/group වලට episodes `S02E01 - ...`, `S02E02 - ...` ලෙස පිළිවෙළට ලැබෙනවා. වෙනත් destination group chat එකකට Season එක සම්පූර්ණ නම් අවසානයේ `*Season 02✅*` යන එකම message එක යනවා; partial නම් `*Season 02⚠️*` යනවා. Main request chat එකට පමණක් file counts, download/upload errors සහ detailed completion report ලැබෙනවා. Personal JID වලට media files පමණයි. පළමු destination එකට media upload එක කළ පසු ඉතිරි destinations වලට එම media payload එක forwarding metadata නැතිව relay කරනවා; සාමාන්‍ය `Forwarded` tag එකක් නොදැමීමට එය සකස් කරලා තියෙනවා. Relay එක fail වුණොත් අදාළ chat එකට direct upload fallback එකක් යනවා. Files අතරතුර captions, quoted messages, progress හෝ per-episode error messages යවන්නේ නැහැ. Season එක අවසානයේ මුල් request chat එක නොවන destination group chats වලට පමණක් `*Season 02✅*` හෝ partial නම් `*Season 02⚠️*` යන exact short marker එක පමණක් යනවා. Personal JID destinations වලට media files පමණයි. සියලු counts, errors සහ episode විස්තර මුල් request chat එකට පමණක් ලැබෙනවා.
 
-## 6. HTML files හෝ CineSubz final URL timeout ආවොත්
+## 6. Queue සහ Upload status පරීක්ෂා කිරීම
+
+Download/season queue එකේ active file එක සහ waiting files පෙන්වන්න:
+
+```text
+.q
+```
+
+මෙය active task එක සහ waiting tasks වෙන වෙනම පෙන්වනවා. Active task එක `.q` output එකෙන් අතුරුදහන් වෙන්නේ නැහැ; resolver, download, verify, encrypt, upload හෝ relay stage එකේදීත් පෙන්වනවා. Active task එකේ current episode, stage එක සහ stage එකේ ගතවූ කාලය පෙන්වනවා. `.du` එකෙන් තවත් detail බලන්න.
+
+Progress, speed සහ ETA බලන්න:
+
+```text
+.du
+```
+
+Download phase එකේ bytes, percentage, speed සහ ETA පෙන්වනවා. WhatsApp media upload percentage එක Baileys library එකෙන් ලබාගත නොහැකි නිසා upload phase එකේ current destination, destination number සහ upload stage එක පෙන්වනවා. Baileys media upload request එකට default 10-minute socket no-activity timeout එකක් තියෙනවා. මෙය total upload duration එකට limit එකක් නොවේ; data සක්‍රියව යන විට විශාල file එකකට 10 minutes ඉක්මවා යන්න පුළුවන්. කිසිදු network activity එකක් නොමැතිව නතර වුණොත් send attempt එක timeout වී retries කරනවා; ඒවාත් අසාර්ථක වුණොත් එම episode එක failed ලෙස ලකුණු කරලා queue එක ඊළඟ task එකට යනවා. `.du` එකේ stage time එක දිගටම වැඩි වෙනවා නම් `pm2 logs wa-bot --lines 150` සමඟ main chat එකට ලැබුණු status එකත් පරීක්ෂා කරන්න.
+
+`.q` එකෙන් file එක නොපෙනෙනවා නම් හෝ `.du` එකේ stage එක දිගටම වෙනස් නොවී තියෙනවා නම්, main chat එකෙන් `.q` සහ `.du` දෙකම යවලා output එක බලන්න. VPS logs:
+
+```bash
+pm2 logs wa-bot --lines 120
+```
+
+## 7. HTML files හෝ CineSubz final URL timeout ආවොත්
 
 HTML/error page response එකක් ලැබුණොත් එය send නොකර remove කර fresh URL එකක් retry කරනවා. Opaque download URLs හඳුනාගැනීමට Chrome network response එකේ media-like headers ද සලකනවා; නමුත් upload කිරීමට පෙර bytes signature එක අනිවාර්යයෙන් පරීක්ෂා කරනවා. Destination upload එකක transient socket/network error එකක් වුණොත් send attempts 3ක් දක්වා retry කරනවා. එක් episode එකක් retry attempts ඉවර වූ පසුත් resolve නොවුණොත් bot එක ඒ episode එක skip කරලා ඊළඟ එකට යනවා. අවසාන summary එකේ `Download links could not be resolved after retries` යටතේ episode number පෙන්වනවා.
 
@@ -144,7 +173,7 @@ pm2 logs wa-bot --lines 150
 
 CineSubz හෝ එහි file host එක anti-bot check වෙනස් කිරීම, Access Denied ලබාදීම, link එක ඉවත් කිරීම හෝ temporary outage එකක් ඇති කිරීම bot code එකෙන් 100% වළක්වන්න බැහැ. මෙම update එක transient failures වලට retry සහ recovery දෙනවා; source එක link එක ලබා නොදුන්නොත් එය complete ලෙස වැරදිව පෙන්වන්නේ නැහැ.
 
-## 7. Rollback අවශ්‍ය නම්
+## 8. Rollback අවශ්‍ය නම්
 
 Update එකෙන් පස්සේ bot එක start නොවුණොත්, Step 2 එකේ පෙන්වූ backup folder path එක භාවිත කරන්න:
 

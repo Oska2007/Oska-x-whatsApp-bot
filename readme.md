@@ -1,4 +1,4 @@
-# Oska x WhatsApp Bot — CineSubz v6
+# Oska x WhatsApp Bot — CineSubz v7
 
 A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
 
@@ -13,10 +13,12 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 - Each season file is named with its season/episode number and is sent without a caption, quoted message, or per-file status text.
 - The bot owner can send one season to up to 20 WhatsApp phone numbers/JIDs/groups in one selection. Each episode is downloaded once and uploaded/encrypted once for the first reachable destination; the returned direct media payload is relayed to the remaining destinations without adding WhatsApp forwarding metadata. This is a raw media relay, not the normal Forward action, so it should not display a `Forwarded` label.
 - If raw media relay is unavailable or fails for one destination, that destination falls back to a normal direct media upload. Other destinations and later episodes continue.
-- Destination chats receive episode files without captions, quotes, progress messages, or per-episode error notices. When the season batch finishes, each destination JID/group receives its own `Complete Season N` or partial-delivery summary; the requesting chat also receives a consolidated report if it is not already a destination.
+- Destination chats receive episode files without captions, quotes, progress messages, or per-episode error notices. At the end, non-requesting group destinations receive only the compact marker `*Season 01✅*` (or `*Season 01⚠️*` for a partial result). Personal JID destinations receive media only. The original requesting chat receives the complete summary and technical details, even when it is also a destination.
 - CineSubz downloads are checked against the actual file signature before upload. HTTP headers alone are not trusted; HTML/challenge/error pages are rejected even when the host labels them as `application/octet-stream` or `video/mp4`. The saved extension is taken from the detected media type, not a misleading `.html` Content-Disposition filename.
 - Each episode's short-lived CineSubz final URL is resolved just before that episode downloads. Resolution and download use bounded retries, and alternate same-quality links are retained as fallbacks. Missing or failed episodes do not cancel the rest of the season.
 - `.restart` cancels the current job, clears the remaining queue and this bot instance's temporary files, then lets PM2 restart the process. The WhatsApp session is kept.
+- Queue status uses a separate active-task reference instead of relying only on the queue array. `.q` therefore continues to show the current job even during resolver work, retries, uploads and cleanup; `.du` identifies the precise phase and episode.
+- Baileys media sends have a bounded media-upload inactivity timeout (`WHATSAPP_MEDIA_UPLOAD_TIMEOUT_MS`, default 10 minutes). Temporary WhatsApp transport failures are retried, and a timed-out upload is reported as failed rather than leaving the single queue worker blocked indefinitely.
 
 ## 1. VPS requirements
 
@@ -166,7 +168,7 @@ pm2 stop wa-bot
 pm2 start wa-bot
 ```
 
-Do not start two PM2 processes against the same `session/` folder. If you need a second independent bot, use a separate project copy and a separate session directory.
+Do not start two PM2 processes against the same `session/` folder. Each process has its own in-memory queue, so duplicate sessions can cause messages to be handled by one process while you query the queue of the other. That can make `.q` look empty or make jobs appear to be stuck. Run one process per session. If you need a second independent bot, use a separate project copy and a separate session directory.
 
 ## 9. CineSubz: movie and TV-season flow
 
@@ -187,7 +189,7 @@ For a TV show:
 4. The bot resolves each short-lived final download URL only when that episode reaches the front of the queue. This reduces the chance that a signed link expires while earlier episodes are downloading or uploading.
 5. Each episode downloads and is delivered before the next episode starts. The file name begins with `SxxExx - `. Season documents are sent without a caption, quote, reaction, or per-file status message.
 6. For multiple destinations, the bot sends the media once to the first reachable destination, then relays the same encrypted media payload to the others without setting WhatsApp's forwarded markers. That avoids a second file upload on the normal path and should not show the `Forwarded` label. If relaying fails, the affected destination gets a direct-upload fallback.
-7. At the end, each destination JID/group receives its own `Complete Season N` or partial-delivery summary with its received-file count. The requesting chat also receives the consolidated report if it is not itself one of the destinations. Detailed technical failure reasons stay in the requesting chat.
+7. At the end, each destination group other than the requesting chat receives only `*Season 01✅*` for a complete season, or `*Season 01⚠️*` if some episode was missed. Personal JID destinations receive files only. The requesting chat always receives the full consolidated report, detailed episode failures and delivery counts.
 
 ### Send season files to another JID (owner only)
 
@@ -202,7 +204,7 @@ Up to 20 unique destination JIDs can be supplied. Separate them with commas or s
 
 Here `2` is the selected quality number. Phone numbers are converted to PN JIDs. Duplicate JIDs are removed. Only the owner can set alternate destinations.
 
-Each destination JID/group receives the media document without a caption, quote, progress update or per-episode error notice. The first successful destination receives the uploaded media; the remaining destinations receive the same raw media message payload through `relayMessage`, with `isForwarded` and `forwardingScore` removed. This is not the normal WhatsApp forward operation, so no `Forwarded` label is intentionally added. If raw relay is not supported or fails, that destination falls back to a direct media upload. At the end, every destination JID/group receives a short `Complete Season N` or partial-delivery summary showing how many episodes that chat received. The requesting chat receives a consolidated summary with overall totals and technical failure details. Temporary WhatsApp transport failures are retried up to three times; a permanent failure for one destination does not block the remaining destinations or later episodes. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
+Each destination JID/group receives the media document without a caption, quote, progress update or per-episode error notice. The first successful destination receives the uploaded media; the remaining destinations receive the same raw media message payload through `relayMessage`, with `isForwarded` and `forwardingScore` removed. This is not the normal WhatsApp forward operation, so no `Forwarded` label is intentionally added. If raw relay is not supported or fails, that destination falls back to a direct media upload. At the end, destination group chats (except the original requesting chat) receive only the short marker `*Season 01✅*` for a complete season or `*Season 01⚠️*` for a partial season. Personal JID destinations receive files only. The original requesting chat receives the detailed overall summary and technical failure details. Temporary WhatsApp transport failures are retried up to three times; a permanent failure for one destination does not block the remaining destinations or later episodes. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
 
 ### CineSubz recovery behavior
 
@@ -216,6 +218,16 @@ Each destination JID/group receives the media document without a caption, quote,
 
 All commands use the `.` prefix by default.
 
+Optional stability settings (add to the PM2 environment or `.env` if needed):
+
+```dotenv
+WHATSAPP_MEDIA_UPLOAD_TIMEOUT_MS=600000
+WHATSAPP_MEDIA_SEND_ATTEMPTS=3
+MULTI_JID_SEND_DELAY_MS=350
+```
+
+The 10-minute media timeout is a socket no-activity timeout applied by Baileys to each media upload request, not a total transfer-duration limit. A large file can take longer than 10 minutes as long as the upload connection continues making progress. `.du` shows the current stage, how long it has been in that stage, the destination and send-attempt number; `.q` shows the active job separately from waiting jobs.
+
 | Command | Description |
 |---|---|
 | `.menu` | Show command list |
@@ -223,8 +235,8 @@ All commands use the `.` prefix by default.
 | `.dl <direct-url>` | Add a direct file URL to the queue |
 | `.qf <queue-number>` | Move a queued item toward the front |
 | `.qf <direct-url>` | Add a direct URL as the next priority item |
-| `.du` | Show active download/upload progress |
-| `.q` | Show the queue |
+| `.du` | Show the active stage: CineSubz link resolving, downloading with speed/ETA, media verification, WhatsApp encryption/upload, relay or final summary |
+| `.q` | Show the active job separately from all waiting jobs, including the current episode and processing stage |
 | `.dq` | Cancel the active download and clear the queue |
 | `.jid` | Show the current chat JID |
 | `.fw <JID/phone>` | Forward a replied message without the forwarded tag |
@@ -296,6 +308,17 @@ which google-chrome-stable
 ```
 
 If Chrome is installed in a different path, set `CHROME_PATH` in the PM2 environment to the full executable path. If it needs no-sandbox mode, start it with `CHROME_NO_SANDBOX=1`.
+
+### `.q` looks empty or the wrong job appears
+
+The queue is held in memory by each Node process. Run only one PM2 process against a given `session/` directory. Check both process working directories:
+
+```bash
+pm2 show wa-bot
+pm2 show wa-bot-2
+```
+
+If both processes use the same project folder/session, stop the duplicate (for example `pm2 stop wa-bot-2`). Do not stop it if it is a separate bot with a different project and session. Then use `.q` and `.du` in the chat handled by the remaining process.
 
 ### CineSubz final download URL timeout
 

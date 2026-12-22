@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import config from '../config.js';
 import { getFileMetaData, formatBytes, getDetailedOS, getDiskSpaceInfo, getSwapMemoryInfo } from '../lib/utils.js';
-import { downloadQueue, processQueue, isProcessingQueue, checkDownloadDiskCapacity, isShuttingDown, stopAllDownloadJobs } from '../lib/downloader.js';
+import { downloadQueue, processQueue, isProcessingQueue, getActiveTask, getQueueSnapshot, checkDownloadDiskCapacity, isShuttingDown, stopAllDownloadJobs } from '../lib/downloader.js';
 import { clearCineSubzState } from './cinesubzHandler.js';
 import { abortCineSubzResolver } from '../lib/cinesubzResolver.js';
 
@@ -251,81 +251,138 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
     else if (command === 'du') {
         await sock.sendMessage(from, { react: { text: '📊', key: msg.key } });
 
-        const activeTask = downloadQueue.find(t => t.status === 'downloading' || t.status === 'uploading');
-
+        const activeTask = getActiveTask();
         if (!activeTask) {
-            await sock.sendMessage(from, { text: 'ℹ️ No active download or upload process running right now.' }, { quoted: msg });
+            const snapshot = getQueueSnapshot();
+            const pendingText = snapshot.pending.length
+                ? `There are ${snapshot.pending.length} waiting job(s). Use ${config.prefix}q to view them.`
+                : 'No active download or upload process running right now.';
+            await sock.sendMessage(from, { text: `ℹ️ ${pendingText}` }, { quoted: msg });
             return;
         }
 
-        let statusMsg = `📊 *Active Process Status*\n\n`;
-        statusMsg += `📄 *File Name:* ${activeTask.fileName}\n`;
+        const stage = activeTask.stage || activeTask.status || 'Working';
+        const stageElapsedSeconds = activeTask.stageStartedAt
+            ? Math.max(0, Math.floor((Date.now() - activeTask.stageStartedAt) / 1000))
+            : 0;
+        const stageElapsed = stageElapsedSeconds >= 3600
+            ? `${Math.floor(stageElapsedSeconds / 3600)}h ${Math.floor((stageElapsedSeconds % 3600) / 60)}m`
+            : stageElapsedSeconds >= 60
+                ? `${Math.floor(stageElapsedSeconds / 60)}m ${stageElapsedSeconds % 60}s`
+                : `${stageElapsedSeconds}s`;
+        const lines = [
+            '📊 *Active Job Status*',
+            '',
+            `📄 *File:* ${activeTask.fileName || 'Preparing file...'}`,
+            `🔄 *Stage:* ${stage}`,
+            `⏱️ *Time in stage:* ${stageElapsed}`
+        ];
+
+        if (activeTask.batch) {
+            lines.push(`📺 *Season:* ${String(activeTask.seasonNumber).padStart(2, '0')} · Episode ${String(activeTask.episodeNumber).padStart(2, '0')}`);
+            lines.push(`📚 *Episode in batch:* ${activeTask.batchPosition || '?'} / ${activeTask.batchTotal || activeTask.batch.queuedCount || '?'}`);
+        }
 
         if (activeTask.status === 'downloading') {
             const downloaded = activeTask.downloadedBytes || 0;
             const total = activeTask.totalBytes || 0;
-            const percent = total > 0 ? ((downloaded / total) * 100).toFixed(1) : 'N/A';
+            const percent = total > 0 ? `${((downloaded / total) * 100).toFixed(1)}%` : 'Waiting for file size';
             const speed = activeTask.speed || 0;
-
             let eta = 'Calculating...';
             if (total > 0 && speed > 0 && downloaded < total) {
-                const remainingBytes = total - downloaded;
-                const remainingSeconds = Math.ceil(remainingBytes / speed);
-                eta = remainingSeconds > 60 
-                    ? `${Math.floor(remainingSeconds / 60)}m ${remainingSeconds % 60}s` 
-                    : `${remainingSeconds}s`;
+                const remainingSeconds = Math.ceil((total - downloaded) / speed);
+                eta = remainingSeconds > 3600
+                    ? `${Math.floor(remainingSeconds / 3600)}h ${Math.floor((remainingSeconds % 3600) / 60)}m`
+                    : remainingSeconds > 60 ? `${Math.floor(remainingSeconds / 60)}m ${remainingSeconds % 60}s` : `${remainingSeconds}s`;
             }
-
-            statusMsg += `🔄 *Status:* Downloading from Link 📥\n`;
-            statusMsg += `📥 *Downloaded:* ${formatBytes(downloaded)} / ${total > 0 ? formatBytes(total) : 'Unknown'}\n`;
-            statusMsg += `📈 *Progress:* ${percent}%\n`;
-            statusMsg += `⚡ *Speed:* ${formatBytes(speed)}/s\n`;
-            statusMsg += `⏳ *ETA (Remaining Time):* ${eta}`;
-
-        } else if (activeTask.status === 'uploading') {
-            statusMsg += `🔄 *Status:* Uploading to WhatsApp 📤\n`;
-            statusMsg += `⏳ File downloaded successfully. Sending media to chat...`;
+            lines.push(`📥 *Downloaded:* ${formatBytes(downloaded)} / ${total > 0 ? formatBytes(total) : 'Unknown'}`);
+            lines.push(`📈 *Progress:* ${percent}`);
+            lines.push(`⚡ *Speed:* ${formatBytes(speed)}/s`);
+            lines.push(`⏳ *ETA:* ${eta}`);
+        } else if (activeTask.status === 'uploading' || activeTask.status === 'relaying') {
+            if (activeTask.deliveryTotal) {
+                lines.push(`📤 *Destination:* ${activeTask.deliveryIndex || 1}/${activeTask.deliveryTotal}`);
+                lines.push(`📍 *Current chat:* ${activeTask.currentDestination || 'Preparing'}`);
+            }
+            if (activeTask.status === 'uploading') {
+                if (activeTask.sendAttempt) lines.push(`🔁 *Send attempt:* ${activeTask.sendAttempt}/${Math.max(1, Number.parseInt(process.env.WHATSAPP_MEDIA_SEND_ATTEMPTS || '3', 10) || 3)}`);
+                if (activeTask.uploadTimeoutMs) lines.push(`🛡️ *No-activity timeout:* ${Math.floor(activeTask.uploadTimeoutMs / 60000)} minutes`);
+                lines.push('_Baileys does not expose a reliable upload percentage. The bot monitors the send stage and applies a no-activity timeout; use VPS logs to see retry or failure details._');
+            } else {
+                lines.push('_The previously uploaded media payload is being relayed to this destination. This step does not upload the full file again._');
+            }
+        } else if (activeTask.status === 'preparing_upload') {
+            lines.push('_The video has downloaded. Baileys is preparing/encrypting it before the WhatsApp upload._');
+            lines.push(`💽 *File size:* ${activeTask.fileSize || 'Unknown'}`);
+        } else if (activeTask.status === 'resolving') {
+            lines.push('_Opening the CineSubz download page and resolving the temporary media URL._');
+        } else if (activeTask.status === 'verifying') {
+            lines.push('_Checking the downloaded file signature and file size before sending._');
+        } else if (activeTask.status === 'retrying') {
+            lines.push('_A temporary error occurred. The job is retrying automatically._');
+        } else if (activeTask.status === 'finalizing') {
+            lines.push('_The media transfer is finished. The season report is being sent._');
         }
 
-        await sock.sendMessage(from, { text: statusMsg }, { quoted: msg });
+        await sock.sendMessage(from, { text: lines.join('\n') }, { quoted: msg });
     }
 
     // --- COMMAND 5: Check Queue (.q) ---
     else if (command === 'q') {
         await sock.sendMessage(from, { react: { text: '📋', key: msg.key } });
 
-        if (downloadQueue.length === 0) {
-            await sock.sendMessage(from, { text: '📥 Queue is empty' }, { quoted: msg });
+        const snapshot = getQueueSnapshot();
+        if (!snapshot.active && snapshot.pending.length === 0) {
+            await sock.sendMessage(from, { text: '📥 Queue is empty. No active job is running.' }, { quoted: msg });
             return;
         }
 
-        let queueText = `📋 *Download Queue List (${downloadQueue.length})*\n\n`;
-        downloadQueue.forEach((item, index) => {
-            const statusBadge = item.status === 'downloading' ? '⚙️' : item.status === 'uploading' ? '📤' : '⏳';
-            queueText += `*${index + 1}.* ${statusBadge} *Name:* ${item.fileName}\n   📊 *Size:* ${item.fileSize || 'Unknown'}\n`;
-        });
+        const lines = [`📋 *Download Queue*`, `Active: ${snapshot.active ? 1 : 0} · Waiting: ${snapshot.pending.length}`, ''];
+        const describeTask = (item, index, isActive = false) => {
+            const phase = item.stage || (item.status === 'pending' ? 'Waiting' : item.status || 'Queued');
+            const icon = isActive
+                ? (['uploading', 'relaying', 'preparing_upload'].includes(item.status) ? '📤' : '⚙️')
+                : '⏳';
+            const name = item.batch
+                ? `S${String(item.seasonNumber).padStart(2, '0')}E${String(item.episodeNumber).padStart(2, '0')} · ${item.batch.title}`
+                : (item.fileName || 'Unnamed file');
+            const size = item.fileSize && item.fileSize !== 'Unknown until download' ? item.fileSize : 'Size not known yet';
+            const elapsedSeconds = item.stageStartedAt ? Math.max(0, Math.floor((Date.now() - item.stageStartedAt) / 1000)) : 0;
+            const elapsed = elapsedSeconds >= 3600
+                ? `${Math.floor(elapsedSeconds / 3600)}h ${Math.floor((elapsedSeconds % 3600) / 60)}m`
+                : elapsedSeconds >= 60 ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s` : `${elapsedSeconds}s`;
+            return `${icon} *${isActive ? 'ACTIVE' : `#${index}`}* ${name}\n   ${phase} · ${size}${isActive ? ` · ${elapsed}` : ''}`;
+        };
 
-        await sock.sendMessage(from, { text: queueText.trim() }, { quoted: msg });
+        if (snapshot.active) lines.push(describeTask(snapshot.active, 1, true));
+        snapshot.pending.slice(0, 18).forEach((task, index) => lines.push(describeTask(task, index + (snapshot.active ? 2 : 1), false)));
+        if (snapshot.pending.length > 18) lines.push(`\n…and ${snapshot.pending.length - 18} more waiting job(s).`);
+
+        await sock.sendMessage(from, { text: lines.join('\n') }, { quoted: msg });
     }
 
     // --- COMMAND 6: Cancel Queue (.dq) ---
     else if (command === 'dq') {
         await sock.sendMessage(from, { react: { text: '🛑', key: msg.key } });
 
-        if (downloadQueue.length === 0) {
+        const active = getActiveTask();
+        if (downloadQueue.length === 0 && !active) {
             await sock.sendMessage(from, { text: 'ℹ️ Queue is already empty' }, { quoted: msg });
             return;
         }
 
-        for (const batch of new Set(downloadQueue.map((task) => task.batch).filter(Boolean))) {
+        const allTasks = [...new Set([...downloadQueue, ...(active ? [active] : [])])];
+        for (const batch of new Set(allTasks.map((task) => task.batch).filter(Boolean))) {
             batch.cancelled = true;
         }
-        downloadQueue.forEach(task => {
-            if (task.abortController) {
-                task.abortController.abort();
+        allTasks.forEach((task) => {
+            if (task === active && task.abortController && !task.abortController.signal.aborted) {
+                task.abortController.abort(new Error('Queue cleared by owner.'));
             }
         });
 
+        // Remove waiting jobs. Keep the active task visible in .du/.q until its
+        // stream and temp-file cleanup have completed.
         downloadQueue.length = 0;
 
         await sock.sendMessage(from, { react: { text: '✅', key: msg.key } });

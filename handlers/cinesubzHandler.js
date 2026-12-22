@@ -260,6 +260,8 @@ async function queueSingleChoice(sock, from, msg, state, choice) {
         fileSize: 'Unknown until download',
         sizeInBytes: 0,
         validateMedia: true,
+        queuedAt: Date.now(),
+        stage: 'Waiting in queue',
         status: 'pending'
     };
     downloadQueue.push(task);
@@ -367,6 +369,10 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
             seasonNumber: state.season,
             episodeNumber: item.episode,
             batch,
+            batchPosition: index + 1,
+            batchTotal: items.length,
+            queuedAt: Date.now(),
+            stage: 'Waiting in queue',
             status: 'pending'
         };
         downloadQueue.push(task);
