@@ -140,7 +140,8 @@ test('season episode sends media only to destination JID and reports completion 
         assert.equal(media.content.caption, undefined, 'season media must be sent without a caption');
         assert.match(media.content.fileName, /^S01E01 - /);
         assert.equal(media.options, undefined, 'a message from the source chat must not be quoted in the destination chat');
-        assert.equal(sent.filter((entry) => entry.jid === '94771234567@s.whatsapp.net').length, 1, 'destination gets media only, no status text');
+        assert.equal(sent.filter((entry) => entry.jid === '94771234567@s.whatsapp.net' && entry.content?.document).length, 1, 'destination gets exactly one media file');
+        assert.ok(sent.some((entry) => entry.jid === '94771234567@s.whatsapp.net' && /Complete Season 1 delivered/.test(entry.content?.text || '')), 'destination receives the final season summary');
         assert.ok(sent.some((entry) => entry.jid === 'owner@s.whatsapp.net' && /Complete Season 1 delivered/.test(entry.content?.text || '')));
         assert.equal(downloadQueue.length, 0);
     } finally {
@@ -222,7 +223,7 @@ test('a season download re-resolves a temporary failed final URL and retries the
     }
 });
 
-test('failed season link resolution is reported only to requester, never to destination JID', async () => {
+test('failed season link resolution sends a minimal partial report to destination and details to requester', async () => {
     const sent = [];
     const fakeSocket = {
         async sendMessage(jid, content) { sent.push({ jid, content }); }
@@ -245,13 +246,161 @@ test('failed season link resolution is reported only to requester, never to dest
     });
 
     await processQueue(fakeSocket);
-    assert.equal(sent.some((entry) => entry.jid === '250298413097117@lid'), false);
+    const destinationSummary = sent.find((entry) => entry.jid === '250298413097117@lid' && entry.content?.text);
+    assert.ok(destinationSummary, 'destination receives a final partial-season summary');
+    assert.match(destinationSummary.content.text, /Season 2 delivery finished/);
+    assert.doesNotMatch(destinationSummary.content.text, /timeout|Failure details/i);
     const summary = sent.find((entry) => entry.jid === 'owner@s.whatsapp.net' && entry.content?.text);
     assert.ok(summary);
     assert.match(summary.content.text, /E05/);
     assert.match(summary.content.text, /delivery finished/);
 });
 
+
+test('multi-JID season sends the media payload once without a Forwarded marker and reports to every JID and group', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-relay-media-${process.pid}.mp4`);
+    const mp4 = Buffer.alloc(1024);
+    mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(mp4.length) });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const recipients = ['94770000031@s.whatsapp.net', '94770000032@s.whatsapp.net', '120363000000000001@g.us'];
+    const directUploads = [];
+    const relays = [];
+    const summaries = [];
+    const fakeSocket = {
+        async sendMessage(jid, content, options) {
+            if (content?.document?.url) {
+                directUploads.push({ jid, content, options });
+                await fs.promises.stat(content.document.url);
+                return {
+                    key: { id: 'seed-message-id', remoteJid: jid, fromMe: true },
+                    message: {
+                        documentMessage: {
+                            url: 'https://mmg.whatsapp.net/v/t62.7118-24/test',
+                            mediaKey: Buffer.from('test-media-key'),
+                            fileName: content.fileName,
+                            mimetype: content.mimetype,
+                            contextInfo: { isForwarded: true, forwardingScore: 3 }
+                        }
+                    }
+                };
+            }
+            if (content?.text) summaries.push({ jid, content, options });
+        },
+        async relayMessage(jid, message, options) {
+            relays.push({ jid, message, options });
+            assert.ok(message.documentMessage, 'raw uploaded media message is relayed');
+            assert.equal(message.documentMessage.contextInfo?.isForwarded, undefined, 'forwarded marker removed');
+            assert.equal(message.documentMessage.contextInfo?.forwardingScore, undefined, 'forwarding score removed');
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 1, quality: '720p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], downloadFailedEpisodeNumbers: [],
+        deliveryFailedEpisodeNumbers: [], unavailableEpisodes: [], pageFailedEpisodes: [],
+        recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'relay-season-test' } },
+        deliveryJids: recipients, cancelled: false, reported: false
+    };
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/episode.mp4`, from: batch.from,
+            deliveryJids: recipients, msg: batch.msg, fileName: 'Test Show.mp4',
+            validateMedia: true, seasonNumber: 1, episodeNumber: 1, batch,
+            sizeInBytes: 0, status: 'pending'
+        });
+        await processQueue(fakeSocket);
+
+        assert.equal(directUploads.length, 1, 'one encrypted media upload is used as the relay source');
+        assert.equal(directUploads[0].jid, recipients[0]);
+        assert.deepEqual(relays.map((entry) => entry.jid), recipients.slice(1));
+        assert.ok(relays.every((entry) => entry.options.messageId));
+        assert.equal(batch.deliveredCopies, 3);
+        assert.equal(batch.relayedCopies, 2);
+        assert.equal(batch.succeeded, 1);
+        for (const jid of recipients) {
+            const summary = summaries.find((entry) => entry.jid === jid);
+            assert.ok(summary, `summary delivered to ${jid}`);
+            assert.match(summary.content.text, /Complete Season 1 delivered/);
+            assert.match(summary.content.text, /Files received in this chat: 1\/1/);
+        }
+        assert.ok(summaries.some((entry) => entry.jid === batch.from), 'requester also receives a consolidated summary');
+        assert.equal(summaries.length, recipients.length + 1);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+test('a failed raw media relay falls back to direct upload for that destination and continues', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-relay-fallback-${process.pid}.mp4`);
+    const mp4 = Buffer.alloc(1024);
+    mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(mp4.length) });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const recipients = ['94770000041@s.whatsapp.net', '94770000042@s.whatsapp.net', '120363000000000002@g.us'];
+    const directUploads = [];
+    const relayAttempts = [];
+    const summaries = [];
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            if (content?.document?.url) {
+                directUploads.push(jid);
+                await fs.promises.stat(content.document.url);
+                return { key: { id: `seed-${directUploads.length}` }, message: {
+                    documentMessage: { url: 'https://mmg.whatsapp.net/media', mediaKey: Buffer.from('key'), fileName: content.fileName }
+                } };
+            }
+            if (content?.text) summaries.push({ jid, text: content.text });
+        },
+        async relayMessage(jid, message, options) {
+            relayAttempts.push(jid);
+            assert.ok(options.messageId);
+            if (jid === recipients[1]) throw new Error('simulated raw relay rejected');
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 5, quality: '720p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], downloadFailedEpisodeNumbers: [], deliveryFailedEpisodeNumbers: [],
+        unavailableEpisodes: [], pageFailedEpisodes: [], recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'relay-fallback-test' } },
+        deliveryJids: recipients, cancelled: false, reported: false
+    };
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/episode.mp4`, from: batch.from,
+            deliveryJids: recipients, msg: batch.msg, fileName: 'Test Show.mp4',
+            validateMedia: true, seasonNumber: 5, episodeNumber: 1, batch, sizeInBytes: 0, status: 'pending'
+        });
+        await processQueue(fakeSocket);
+        assert.deepEqual(directUploads, [recipients[0], recipients[1]], 'only the first destination and failed-relay fallback upload the file');
+        assert.deepEqual(relayAttempts, recipients.slice(1), 'the bot still attempts relay for each later destination');
+        assert.equal(batch.deliveredCopies, 3);
+        assert.equal(batch.relayedCopies, 1);
+        for (const jid of recipients) {
+            assert.ok(summaries.some((entry) => entry.jid === jid && /Complete Season 5 delivered/.test(entry.text)));
+        }
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
 
 test('HTML error pages are never sent; a fresh media response is retried and sent to multiple JIDs only', async () => {
     const sourcePath = path.join(os.tmpdir(), `wa-bot-valid-mp4-${process.pid}.mp4`);
@@ -327,7 +476,7 @@ test('HTML error pages are never sent; a fresh media response is retried and sen
 
         await processQueue(fakeSocket);
 
-        const destinationMessages = sent.filter((entry) => batch.deliveryJids.includes(entry.jid));
+        const destinationMessages = sent.filter((entry) => batch.deliveryJids.includes(entry.jid) && entry.content?.document);
         assert.equal(destinationMessages.length, 2, 'each recipient receives exactly one file');
         assert.ok(destinationMessages.every((entry) => entry.content.document && !entry.content.caption));
         assert.ok(destinationMessages.every((entry) => entry.options === undefined), 'destination receives no quoted messages');
@@ -336,6 +485,11 @@ test('HTML error pages are never sent; a fresh media response is retried and sen
         assert.equal(sent.filter((entry) => entry.jid === batch.from && entry.content?.text).length, 1, 'requester receives one final summary');
         assert.match(sent.find((entry) => entry.jid === batch.from && entry.content?.text).content.text, /Complete Season 1 delivered/);
         assert.match(sent.find((entry) => entry.jid === batch.from && entry.content?.text).content.text, /Media copies sent: 2\/2/);
+        for (const jid of batch.deliveryJids) {
+            const summary = sent.find((entry) => entry.jid === jid && entry.content?.text);
+            assert.ok(summary, `destination ${jid} receives a final season summary`);
+            assert.match(summary.content.text, /Complete Season 1 delivered/);
+        }
         assert.equal(resolveCalls, 2, 'retry asks for a fresh final URL');
         assert.equal(requests, 2, 'HTML challenge response is rejected before sending, then retried');
         assert.equal(batch.succeeded, 1);
@@ -383,7 +537,7 @@ test('a batch continues to the next recipient when one destination upload throws
             sizeInBytes: 0, status: 'pending'
         });
         await processQueue(fakeSocket);
-        assert.equal(sent.filter((entry) => entry.jid === recipients[0]).length, 1);
+        assert.equal(sent.filter((entry) => entry.jid === recipients[0] && entry.content?.document).length, 1);
         assert.equal(sent.filter((entry) => entry.jid === recipients[1] && entry.content.document).length, 1,
             'second recipient still receives the file after first recipient fails');
         assert.equal(batch.failed, 1);
@@ -392,8 +546,13 @@ test('a batch continues to the next recipient when one destination upload throws
         const summary = sent.find((entry) => entry.jid === batch.from && entry.content.text);
         assert.ok(summary);
         assert.match(summary.content.text, /Season 2 delivery finished/);
-        assert.equal(sent.some((entry) => recipients.includes(entry.jid) && entry.content.text), false,
-            'no error or status messages are sent to destination JIDs');
+        for (const jid of recipients) {
+            const summary = sent.find((entry) => entry.jid === jid && entry.content?.text);
+            assert.ok(summary, 'each destination receives only the final season result');
+            if (jid === recipients[0]) assert.match(summary.content.text, /Season 2 delivery finished/);
+            else assert.match(summary.content.text, /Complete Season 2 delivered/);
+            assert.doesNotMatch(summary.content.text, /Failure details|socket unavailable/i);
+        }
     } finally {
         server.close();
         await fs.promises.rm(sourcePath, { force: true });
@@ -506,7 +665,7 @@ test('season media send retries transient WhatsApp transport errors before marki
     const fakeSocket = {
         async sendMessage(jid, content) {
             sent.push({ jid, content });
-            if (jid === recipient && ++recipientAttempts === 1) {
+            if (jid === recipient && content?.document && ++recipientAttempts === 1) {
                 const error = new Error('socket hang up');
                 error.code = 'ECONNRESET';
                 throw error;

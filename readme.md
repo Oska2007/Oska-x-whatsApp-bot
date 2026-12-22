@@ -1,4 +1,4 @@
-# Oska x WhatsApp Bot
+# Oska x WhatsApp Bot — CineSubz v6
 
 A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
 
@@ -11,8 +11,9 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 - CineSubz movie, individual episode and TV-series season quality menus.
 - TV-season episodes are queued, downloaded and uploaded one at a time in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
 - Each season file is named with its season/episode number and is sent without a caption, quoted message, or per-file status text.
-- The bot owner can send one season to up to 20 WhatsApp phone numbers/JIDs in one selection. The same video is downloaded once and sent sequentially to each destination.
-- Destination chats receive media documents only. No menu, progress, error, caption, quote, or completion text is sent to destination JIDs; the final season report stays in the chat that requested the download.
+- The bot owner can send one season to up to 20 WhatsApp phone numbers/JIDs/groups in one selection. Each episode is downloaded once and uploaded/encrypted once for the first reachable destination; the returned direct media payload is relayed to the remaining destinations without adding WhatsApp forwarding metadata. This is a raw media relay, not the normal Forward action, so it should not display a `Forwarded` label.
+- If raw media relay is unavailable or fails for one destination, that destination falls back to a normal direct media upload. Other destinations and later episodes continue.
+- Destination chats receive episode files without captions, quotes, progress messages, or per-episode error notices. When the season batch finishes, each destination JID/group receives its own `Complete Season N` or partial-delivery summary; the requesting chat also receives a consolidated report if it is not already a destination.
 - CineSubz downloads are checked against the actual file signature before upload. HTTP headers alone are not trusted; HTML/challenge/error pages are rejected even when the host labels them as `application/octet-stream` or `video/mp4`. The saved extension is taken from the detected media type, not a misleading `.html` Content-Disposition filename.
 - Each episode's short-lived CineSubz final URL is resolved just before that episode downloads. Resolution and download use bounded retries, and alternate same-quality links are retained as fallbacks. Missing or failed episodes do not cancel the rest of the season.
 - `.restart` cancels the current job, clears the remaining queue and this bot instance's temporary files, then lets PM2 restart the process. The WhatsApp session is kept.
@@ -184,8 +185,9 @@ For a TV show:
 2. It reads episode pages with low concurrency and retries. If one episode page is temporarily unavailable, the other episodes remain available and the quality menu shows which episodes do not have that quality.
 3. Select the quality. The selected episode tasks enter the single FIFO queue in numeric order (`S01E01`, `S01E02`, `S01E03`...).
 4. The bot resolves each short-lived final download URL only when that episode reaches the front of the queue. This reduces the chance that a signed link expires while earlier episodes are downloading or uploading.
-5. Each episode downloads and uploads before the next episode starts. The file name begins with `SxxExx - `. Season documents are sent without a caption, quote, reaction, or per-file status message.
-6. At the end, one summary is sent to the chat that requested the season. A fully successful season is labelled `Complete Season N`; missing, unresolved or failed episodes are listed in the summary.
+5. Each episode downloads and is delivered before the next episode starts. The file name begins with `SxxExx - `. Season documents are sent without a caption, quote, reaction, or per-file status message.
+6. For multiple destinations, the bot sends the media once to the first reachable destination, then relays the same encrypted media payload to the others without setting WhatsApp's forwarded markers. That avoids a second file upload on the normal path and should not show the `Forwarded` label. If relaying fails, the affected destination gets a direct-upload fallback.
+7. At the end, each destination JID/group receives its own `Complete Season N` or partial-delivery summary with its received-file count. The requesting chat also receives the consolidated report if it is not itself one of the destinations. Detailed technical failure reasons stay in the requesting chat.
 
 ### Send season files to another JID (owner only)
 
@@ -200,7 +202,7 @@ Up to 20 unique destination JIDs can be supplied. Separate them with commas or s
 
 Here `2` is the selected quality number. Phone numbers are converted to PN JIDs. Duplicate JIDs are removed. Only the owner can set alternate destinations.
 
-Each destination JID receives **media documents only**: no menus, captions, quoted messages, progress updates, per-episode error notices or completion texts. The same file is downloaded once and then sent sequentially to each destination. The requesting chat receives one final season summary with episode and total media-copy counts. Temporary WhatsApp transport failures are retried up to three times; a permanent failure for one destination does not block the remaining destinations or later episodes. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
+Each destination JID/group receives the media document without a caption, quote, progress update or per-episode error notice. The first successful destination receives the uploaded media; the remaining destinations receive the same raw media message payload through `relayMessage`, with `isForwarded` and `forwardingScore` removed. This is not the normal WhatsApp forward operation, so no `Forwarded` label is intentionally added. If raw relay is not supported or fails, that destination falls back to a direct media upload. At the end, every destination JID/group receives a short `Complete Season N` or partial-delivery summary showing how many episodes that chat received. The requesting chat receives a consolidated summary with overall totals and technical failure details. Temporary WhatsApp transport failures are retried up to three times; a permanent failure for one destination does not block the remaining destinations or later episodes. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
 
 ### CineSubz recovery behavior
 

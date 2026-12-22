@@ -1,6 +1,6 @@
-# WhatsApp Bot v5 – VPS Update Guide (සිංහල)
+# WhatsApp Bot v6 – VPS Update Guide (සිංහල)
 
-මෙම update එක CineSubz Season processing, HTML file validation සහ multi-JID delivery නැවත සකස් කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
+මෙම update එක CineSubz Season processing, HTML file validation, one-upload media relay සහ destination completion summaries යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
 
 ## මේ update එකේ වෙනස්කම්
 
@@ -13,8 +13,9 @@
 - HTML/JSON challenge pages, Access Denied pages සහ invalid payloads video files ලෙස යවන්නේ නැහැ. Actual video file signature එක validate කරලා පසුව පමණක් WhatsApp upload කරනවා; MIME header එක පමණක් විශ්වාස කරන්නේ නැහැ.
 - HTML/invalid payload ලැබුණොත් ඒවා මකා දාලා fresh CineSubz URL එකක් සමඟ නැවත උත්සාහ කරනවා.
 - එකම quality එකට CineSubz එකෙන් multiple server links ලබාදුන්නොත් primary link fail වුණාම alternate linksත් උත්සාහ කරනවා.
-- Ownerට එකවර phone/JID 20ක් දක්වා season media යවන්න පුළුවන්. File එක download කරන්නේ එක්වරක් පමණයි; ඉන්පසු සියලු JID වලට එකින් එක යවනවා.
-- Destination JID වලට media files පමණයි. Error/progress/completion text හෝ captions යවන්නේ නැහැ. අවසාන summary එක request chat එකට පමණයි.
+- Ownerට එකවර phone/LID/group JID 20ක් දක්වා season media යවන්න පුළුවන්. එක් episode එක download කරන්නේ එක්වරක් පමණයි. පළමු සාර්ථක destination එකට upload/encrypt කළ පසු එම media payload එක නැවත upload නොකර raw relay එකෙන් අනෙක් JID/group වෙත යවනවා. මේක සාමාන්‍ය WhatsApp Forward ක්‍රියාව නොවන නිසා `Forwarded` tag එකක් එකතු කරන්නේ නැහැ.
+- Raw relay එක අසාර්ථක/unsupported නම් අදාළ destination එකට පමණක් direct upload fallback එකක් කරනවා.
+- Destination JID/group වලට files අතරතුර progress/error/caption messages යවන්නේ නැහැ. Season එක අවසානයේ එක් එක් destination එකට `Complete Season N` හෝ partial summary එකක් සහ එම chat එකට ලැබුණු file ගණන යවනවා. Request කළ chat එක destination එකක් නොවේ නම් ඒකටත් මුළු ප්‍රතිඵල සහ technical failure details සහිත consolidated summary එකක් යවනවා.
 - CineSubz links සඳහා `.cine <link>` command එක යොදාගන්න.
 
 ## 1. VS Code / GitHub Update
@@ -129,7 +130,7 @@ Season menu එකේ `1` වගේ season choice එකක් යවන්න. 
 
 මෙහි `2` යනු quality menu එකේ දෙවැනි quality එකයි. JID කිහිපයක් comma හෝ space වලින් වෙන් කරන්න. Duplicate JID ඉවත් වෙනවා; උපරිම unique JID 20යි. JID ලැයිස්තුවක් දාන්න පුළුවන් Ownerට පමණයි.
 
-සියලු destination JID වලට ලැබෙන්නේ episode files පමණයි. HTTP header එක `application/octet-stream` හෝ `video/mp4` වුණත් actual bytes එක video signature එකකට ගැළපෙන්නේ නැත්නම් යවන්නේ නැහැ. Server එකෙන් එවන `.html` filename එකත් භාවිත කරන්නේ නැහැ; extension එක actual video signature එකෙන් තීරණය කරනවා. Files වල නම `S02E01 - ...`, `S02E02 - ...` ලෙස යනවා. Captions, quoted messages, progress සහ per-episode error messages destination JID වලට යවන්නේ නැහැ. Season එක අවසානයේ සියලු JID වලට සියලු files ලැබුණොත් `Complete Season 2 delivered`; නැත්නම් partial delivery summary එක request කළ මුල් chat එකට ලැබෙනවා.
+Destination JID/group වලට episodes `S02E01 - ...`, `S02E02 - ...` ලෙස පිළිවෙළට ලැබෙනවා. පළමු JID එකට media upload එක කළ පසු ඉතිරි JID/group වලට එම media payload එක forwarding metadata නැතිව relay කරනවා; සාමාන්‍ය `Forwarded` tag එකක් නොදැමීමට එය සකස් කරලා තියෙනවා. Relay එක fail වුණොත් අදාළ chat එකට direct upload fallback එකක් යනවා. Files අතරතුර captions, quoted messages, progress හෝ per-episode error messages යවන්නේ නැහැ. Season එක අවසානයේ එක් එක් destination JID/group එකට `Complete Season 2 delivered` හෝ partial result එකක් සහ තමන්ට ලැබුණු file ගණන යවනවා. Request කළ මුල් chat එක destination list එකේ නැත්නම් එයටත් consolidated summary එකක් ලැබෙනවා.
 
 ## 6. HTML files හෝ CineSubz final URL timeout ආවොත්
 
