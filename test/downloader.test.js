@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { downloadQueue, processQueue, getQueueSnapshot, TEMP_DIR } from '../lib/downloader.js';
+import { downloadQueue, processQueue, getQueueSnapshot, TEMP_DIR, BAILEYS_TEMP_DIR } from '../lib/downloader.js';
 
 test('download queue streams a file to disk and passes a file path to WhatsApp', async () => {
     assert.equal(downloadQueue.length, 0, 'queue should start empty');
@@ -756,6 +756,70 @@ test('queue snapshot always exposes the active resolver and waiting jobs', async
         releaseResolver();
         server.close();
         await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+
+test('download and Baileys upload temp files are cleared after each file before the next queue item', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-per-file-cleanup-source-${process.pid}.bin`);
+    const sourceSize = 128 * 1024;
+    await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 4));
+
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(sourceSize),
+            'Content-Disposition': 'attachment; filename="cleanup-test.bin"'
+        });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const sendSnapshots = [];
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            const before = await fs.promises.readdir(BAILEYS_TEMP_DIR);
+            sendSnapshots.push({
+                jid,
+                downloadFiles: await fs.promises.readdir(TEMP_DIR),
+                baileysFilesBeforeSend: before
+            });
+            // Simulate the encrypted/temporary artefact Baileys creates while
+            // uploading. The queue must remove it immediately after sendMessage.
+            await fs.promises.writeFile(path.join(BAILEYS_TEMP_DIR, `encrypted-${sendSnapshots.length}.tmp`), Buffer.alloc(4096));
+            return { key: { id: `fake-${sendSnapshots.length}` }, message: { documentMessage: {} } };
+        }
+    };
+
+    try {
+        for (let index = 1; index <= 2; index += 1) {
+            downloadQueue.push({
+                url: `http://127.0.0.1:${address.port}/file-${index}.bin`,
+                from: 'test@s.whatsapp.net',
+                msg: { key: { id: `cleanup-${index}` } },
+                fileName: `cleanup-${index}.bin`,
+                sizeInBytes: sourceSize,
+                status: 'pending'
+            });
+        }
+
+        await processQueue(fakeSocket);
+        assert.equal(sendSnapshots.length, 2);
+        assert.deepEqual(sendSnapshots[0].baileysFilesBeforeSend, []);
+        assert.deepEqual(sendSnapshots[1].baileysFilesBeforeSend, [], 'previous encrypted upload temp must be gone before next file');
+        assert.equal(sendSnapshots[0].downloadFiles.length, 1, 'only the active source download exists during its upload');
+        assert.equal(sendSnapshots[1].downloadFiles.length, 1, 'previous source download must be removed before the next file starts');
+        assert.deepEqual(await fs.promises.readdir(TEMP_DIR), [], 'download directory must be empty after queue completion');
+        assert.deepEqual(await fs.promises.readdir(BAILEYS_TEMP_DIR), [], 'Baileys upload temp directory must be empty after queue completion');
+        assert.equal(downloadQueue.length, 0);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        await fs.promises.rm(TEMP_DIR, { recursive: true, force: true });
+        await fs.promises.rm(BAILEYS_TEMP_DIR, { recursive: true, force: true });
+        await fs.promises.mkdir(TEMP_DIR, { recursive: true });
+        await fs.promises.mkdir(BAILEYS_TEMP_DIR, { recursive: true });
         downloadQueue.length = 0;
     }
 });

@@ -1,3 +1,4 @@
+import './lib/tempPaths.js';
 import { 
     makeWASocket, 
     useMultiFileAuthState, 
