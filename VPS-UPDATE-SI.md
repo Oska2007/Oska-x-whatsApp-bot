@@ -1,6 +1,10 @@
-# WhatsApp Bot v7 – VPS Update Guide (සිංහල)
+# WhatsApp Bot v7.1 Hotfix – VPS Update Guide (සිංහල)
 
 මෙම update එක CineSubz Season processing, queue/progress visibility, WhatsApp upload timeout handling සහ group completion messages යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා. එකම `session/` folder එකට PM2 processes දෙකක් run කරන්න එපා; ඒවාට වෙන වෙනම in-memory queues තියෙන නිසා `.q` වෙනත් process එකේ queue එක පෙන්විය හැකියි.
+
+## v7.1 hotfix එකෙන් හදන Error එක
+
+Quality number එක reply කළ විට `ReferenceError: index is not defined` කියලා එන crash එක හදලා තියෙනවා. Season queue එකේ `items.forEach()` callback එකට `index` parameter එක නොතිබුණත් task එකේ `batchPosition: index + 1` භාවිත කළ නිසයි ඒ error එක ඇතිවුණේ. දැන් callback එකට `(item, index)` දෙකම ලැබෙනවා; regression test එකකුත් එකතු කරලා තියෙනවා.
 
 ## මේ update එකේ වෙනස්කම්
 
@@ -38,7 +42,7 @@ git status
 `git status` එකේ `.env`, `session`, `node_modules` හෝ private credentials staged වෙලා නැති බව බලන්න. ඉන්පසු:
 
 ```powershell
-git commit -m "Improve CineSubz queue visibility and upload reliability"
+git commit -m "Fix CineSubz season quality selection index error"
 git push origin main
 ```
 

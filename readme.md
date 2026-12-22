@@ -1,6 +1,11 @@
-# Oska x WhatsApp Bot — CineSubz v7
+# Oska x WhatsApp Bot — CineSubz v7.1 Hotfix
 
 A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
+
+## v7.1 hotfix
+
+- Fixes the CineSubz season-quality selection crash `ReferenceError: index is not defined`. The season queue callback now declares and uses its episode index when assigning `batchPosition`.
+- Adds a dependency-free regression test for this exact queue-index bug.
 
 ## Main features
 

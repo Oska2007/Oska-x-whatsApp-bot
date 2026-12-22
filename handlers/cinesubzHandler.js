@@ -334,7 +334,7 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
         reported: false
     };
 
-    items.forEach((item) => {
+    items.forEach((item, index) => {
         const baseName = `${state.title} ${choice.quality || choice.label}.mp4`;
         const fileName = seasonFileName(baseName, state.season, item.episode);
         const sourceUrls = [...new Set([item.url, ...(item.fallbackUrls || [])].filter(Boolean))];
