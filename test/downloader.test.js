@@ -238,6 +238,7 @@ test('failed season link resolution is reported only to requester, never to dest
     downloadQueue.push({
         url: 'https://cinesubz.net/intermediate-download-page/',
         resolveUrl: async () => { throw new Error('simulated final URL timeout'); },
+        maxDownloadAttempts: 2,
         from: batch.from, deliveryJid: batch.deliveryJid, msg: batch.msg,
         fileName: 'Avatar.mp4', seasonNumber: 2, episodeNumber: 5,
         batch, sizeInBytes: 0, status: 'pending'
@@ -250,3 +251,296 @@ test('failed season link resolution is reported only to requester, never to dest
     assert.match(summary.content.text, /E05/);
     assert.match(summary.content.text, /delivery finished/);
 });
+
+
+test('HTML error pages are never sent; a fresh media response is retried and sent to multiple JIDs only', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-valid-mp4-${process.pid}.mp4`);
+    const sourceSize = 1024;
+    const mp4 = Buffer.alloc(sourceSize);
+    mp4.writeUInt32BE(24, 0);
+    mp4.write('ftyp', 4);
+    mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12);
+    mp4.write('isom', 16);
+    mp4.write('iso2', 20);
+    mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+
+    let requests = 0;
+    let resolveCalls = 0;
+    const server = http.createServer((request, response) => {
+        requests += 1;
+        if (requests === 1) {
+            const html = Buffer.from('<!doctype html><html><body>Expired link</body></html>');
+            response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(html.length) });
+            response.end(html);
+            return;
+        }
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(sourceSize),
+            'Content-Disposition': 'attachment; filename="episode.mp4"'
+        });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const sent = [];
+    const fakeSocket = {
+        async sendMessage(jid, content, options) {
+            sent.push({ jid, content, options });
+            if (content?.document?.url) {
+                const stats = await fs.promises.stat(content.document.url);
+                assert.equal(stats.size, sourceSize, 'only the actual MP4 should be uploaded');
+            }
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 1, quality: '720p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], deliveryFailedEpisodeNumbers: [],
+        unavailableEpisodes: [], pageFailedEpisodes: [],
+        recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'multi-jid-html-test' } },
+        deliveryJids: ['94770000001@s.whatsapp.net', '94770000002@s.whatsapp.net'],
+        cancelled: false, reported: false
+    };
+
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/intermediate`,
+            resolveUrl: async () => {
+                resolveCalls += 1;
+                return `http://127.0.0.1:${address.port}/signed-video`;
+            },
+            from: batch.from,
+            deliveryJids: batch.deliveryJids,
+            msg: batch.msg,
+            fileName: 'Test Show 720p.mp4',
+            validateMedia: true,
+            seasonNumber: 1,
+            episodeNumber: 1,
+            batch,
+            sizeInBytes: 0,
+            status: 'pending'
+        });
+
+        await processQueue(fakeSocket);
+
+        const destinationMessages = sent.filter((entry) => batch.deliveryJids.includes(entry.jid));
+        assert.equal(destinationMessages.length, 2, 'each recipient receives exactly one file');
+        assert.ok(destinationMessages.every((entry) => entry.content.document && !entry.content.caption));
+        assert.ok(destinationMessages.every((entry) => entry.options === undefined), 'destination receives no quoted messages');
+        assert.equal(sent.some((entry) => entry.content?.fileName?.endsWith('.html')), false);
+        assert.equal(sent.filter((entry) => entry.jid === batch.from && entry.content?.document).length, 0);
+        assert.equal(sent.filter((entry) => entry.jid === batch.from && entry.content?.text).length, 1, 'requester receives one final summary');
+        assert.match(sent.find((entry) => entry.jid === batch.from && entry.content?.text).content.text, /Complete Season 1 delivered/);
+        assert.match(sent.find((entry) => entry.jid === batch.from && entry.content?.text).content.text, /Media copies sent: 2\/2/);
+        assert.equal(resolveCalls, 2, 'retry asks for a fresh final URL');
+        assert.equal(requests, 2, 'HTML challenge response is rejected before sending, then retried');
+        assert.equal(batch.succeeded, 1);
+        assert.equal(batch.deliveredCopies, 2);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+test('a batch continues to the next recipient when one destination upload throws', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-multi-jid-fail-${process.pid}.mp4`);
+    const mp4 = Buffer.alloc(1024);
+    mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(mp4.length) });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const sent = [];
+    const recipients = ['94770000003@s.whatsapp.net', '94770000004@s.whatsapp.net'];
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            sent.push({ jid, content });
+            if (jid === recipients[0]) throw new Error('simulated recipient unavailable');
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 2, quality: '480p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], deliveryFailedEpisodeNumbers: [],
+        unavailableEpisodes: [], pageFailedEpisodes: [], recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'multi-jid-failure-test' } },
+        deliveryJids: recipients, cancelled: false, reported: false
+    };
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/video.mp4`, from: batch.from,
+            deliveryJids: recipients, msg: batch.msg, fileName: 'Test Show.mp4',
+            validateMedia: true, seasonNumber: 2, episodeNumber: 1, batch,
+            sizeInBytes: 0, status: 'pending'
+        });
+        await processQueue(fakeSocket);
+        assert.equal(sent.filter((entry) => entry.jid === recipients[0]).length, 1);
+        assert.equal(sent.filter((entry) => entry.jid === recipients[1] && entry.content.document).length, 1,
+            'second recipient still receives the file after first recipient fails');
+        assert.equal(batch.failed, 1);
+        assert.equal(batch.succeeded, 0);
+        assert.equal(batch.deliveredCopies, 1);
+        const summary = sent.find((entry) => entry.jid === batch.from && entry.content.text);
+        assert.ok(summary);
+        assert.match(summary.content.text, /Season 2 delivery finished/);
+        assert.equal(sent.some((entry) => recipients.includes(entry.jid) && entry.content.text), false,
+            'no error or status messages are sent to destination JIDs');
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+test('CineSubz rejects HTML disguised as octet-stream and forces extension from real video signature', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-octet-html-valid-mp4-${process.pid}.mp4`);
+    const sourceSize = 1024;
+    const mp4 = Buffer.alloc(sourceSize);
+    mp4.writeUInt32BE(24, 0);
+    mp4.write('ftyp', 4);
+    mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12);
+    mp4.write('isom', 16);
+    mp4.write('iso2', 20);
+    mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+
+    let requests = 0;
+    let resolveCalls = 0;
+    const server = http.createServer((request, response) => {
+        requests += 1;
+        if (requests === 1) {
+            const html = Buffer.from('<!-- edge response -->\\n<!doctype html><html><head><title>Expired link</title></head><body>Access denied</body></html>');
+            response.writeHead(200, {
+                'Content-Type': 'application/octet-stream',
+                'Content-Length': String(html.length),
+                'Content-Disposition': 'attachment; filename="expired.html"'
+            });
+            response.end(html);
+            return;
+        }
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(sourceSize),
+            'Content-Disposition': 'attachment; filename="download.html"'
+        });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const sent = [];
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            sent.push({ jid, content });
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 3, quality: '480p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], downloadFailedEpisodeNumbers: [],
+        deliveryFailedEpisodeNumbers: [], unavailableEpisodes: [], pageFailedEpisodes: [],
+        recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'octet-html-test' } },
+        deliveryJids: ['94770000011@s.whatsapp.net'], cancelled: false, reported: false
+    };
+
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/intermediate`,
+            resolveUrl: async () => {
+                resolveCalls += 1;
+                return `http://127.0.0.1:${address.port}/signed-file`;
+            },
+            from: batch.from,
+            deliveryJids: batch.deliveryJids,
+            msg: batch.msg,
+            fileName: 'S03E01 - Test Show 480p.mp4',
+            validateMedia: true,
+            seasonNumber: 3,
+            episodeNumber: 1,
+            batch,
+            sizeInBytes: 0,
+            status: 'pending'
+        });
+
+        await processQueue(fakeSocket);
+        const media = sent.find((entry) => entry.content?.document?.url);
+        assert.ok(media, 'a real MP4 is delivered after rejecting the disguised HTML response');
+        assert.equal(media.content.fileName, 'S03E01 - Test Show 480p.mp4', 'the HTML content-disposition filename must not overwrite the video name');
+        assert.equal(requests, 2);
+        assert.equal(resolveCalls, 2);
+        assert.equal(sent.filter((entry) => entry.content?.document?.url).length, 1);
+        assert.ok(sent.some((entry) => entry.jid === batch.from && /Complete Season 3 delivered/.test(entry.content?.text || '')));
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+
+test('season media send retries transient WhatsApp transport errors before marking a JID failed', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-send-retry-${process.pid}.mp4`);
+    const mp4 = Buffer.alloc(1024);
+    mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
+    mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
+    await fs.promises.writeFile(sourcePath, mp4);
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(mp4.length) });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const recipient = '94770000021@s.whatsapp.net';
+    let recipientAttempts = 0;
+    const sent = [];
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            sent.push({ jid, content });
+            if (jid === recipient && ++recipientAttempts === 1) {
+                const error = new Error('socket hang up');
+                error.code = 'ECONNRESET';
+                throw error;
+            }
+        }
+    };
+    const batch = {
+        title: 'Test Show', season: 4, quality: '720p', totalEpisodes: 1,
+        queuedCount: 1, succeeded: 0, failed: 0, remaining: 1,
+        resolveFailedEpisodeNumbers: [], downloadFailedEpisodeNumbers: [],
+        deliveryFailedEpisodeNumbers: [], unavailableEpisodes: [], pageFailedEpisodes: [],
+        recipientFailureCounts: {}, deliveredCopies: 0,
+        from: 'owner@s.whatsapp.net', msg: { key: { id: 'send-retry-test' } },
+        deliveryJids: [recipient], cancelled: false, reported: false
+    };
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/video.mp4`, from: batch.from,
+            deliveryJids: batch.deliveryJids, msg: batch.msg, fileName: 'S04E01 - Test Show.mp4',
+            validateMedia: true, seasonNumber: 4, episodeNumber: 1, batch,
+            sizeInBytes: 0, status: 'pending'
+        });
+        await processQueue(fakeSocket);
+        assert.equal(recipientAttempts, 2, 'the transient upload error should be retried once');
+        assert.equal(batch.deliveredCopies, 1);
+        assert.equal(batch.succeeded, 1);
+        assert.equal(batch.failed, 0);
+        const summary = sent.find((entry) => entry.jid === batch.from && entry.content?.text);
+        assert.ok(summary);
+        assert.match(summary.content.text, /Complete Season 4 delivered/);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+

@@ -1,6 +1,6 @@
-# WhatsApp Bot v4 – VPS Update Guide (සිංහල)
+# WhatsApp Bot v5 – VPS Update Guide (සිංහල)
 
-මෙම update එක CineSubz Season processing එක නැවත සකස් කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
+මෙම update එක CineSubz Season processing, HTML file validation සහ multi-JID delivery නැවත සකස් කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
 
 ## මේ update එකේ වෙනස්කම්
 
@@ -10,9 +10,12 @@
 - Final URL resolver එක attempts 3ක් දක්වා retry කරනවා. Failed browser attempt එකකින් පස්සේ Chrome process/profile එක close කරලා අලුත් browser එකකින් නැවත උත්සාහ කරනවා.
 - HTTP 403/404/410, 408/429/5xx සහ network interruption වගේ download errors වලදී CineSubz final URL එක නැවත resolve කරලා download එක නැවත උත්සාහ කරනවා.
 - එක episode එක අවසානයේ download/upload failure වුණත් ඉතිරි episodes continue කරනවා.
-- Season media documents වල captions, quoted messages සහ per-episode status texts ඉවත් කළා.
-- වෙනත් JID එකකට යවන විට එම JID එකට media documents පමණක් යවනවා. Per-file error/progress messages යවන්නේ නැහැ. අවසාන Season summary එක request කළ chat එකට පමණක් යවනවා.
-- CineSubz links සඳහා `.cine <link>` command එක එකතු කළා.
+- HTML/JSON challenge pages, Access Denied pages සහ invalid payloads video files ලෙස යවන්නේ නැහැ. Actual video file signature එක validate කරලා පසුව පමණක් WhatsApp upload කරනවා; MIME header එක පමණක් විශ්වාස කරන්නේ නැහැ.
+- HTML/invalid payload ලැබුණොත් ඒවා මකා දාලා fresh CineSubz URL එකක් සමඟ නැවත උත්සාහ කරනවා.
+- එකම quality එකට CineSubz එකෙන් multiple server links ලබාදුන්නොත් primary link fail වුණාම alternate linksත් උත්සාහ කරනවා.
+- Ownerට එකවර phone/JID 20ක් දක්වා season media යවන්න පුළුවන්. File එක download කරන්නේ එක්වරක් පමණයි; ඉන්පසු සියලු JID වලට එකින් එක යවනවා.
+- Destination JID වලට media files පමණයි. Error/progress/completion text හෝ captions යවන්නේ නැහැ. අවසාන summary එක request chat එකට පමණයි.
+- CineSubz links සඳහා `.cine <link>` command එක යොදාගන්න.
 
 ## 1. VS Code / GitHub Update
 
@@ -51,7 +54,7 @@ pm2 status
 ```bash
 BACKUP="$HOME/wabot-code-backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
-cp -a index.js config.js handlers lib package.json package-lock.json README.md "$BACKUP/"
+cp -a index.js config.js handlers lib test package.json package-lock.json README.md "$BACKUP/"
 echo "Backup created: $BACKUP"
 ```
 
@@ -75,7 +78,7 @@ git restore package-lock.json
 
 ```bash
 git pull --ff-only
-nnpm ci --omit=dev
+npm ci --omit=dev
 npm test
 ```
 
@@ -115,21 +118,22 @@ CineSubz movie/TV link එක:
 
 Season menu එකේ `1` වගේ season choice එකක් යවන්න. Quality menu එකේ `2` වගේ quality choice එකක් යවන්න.
 
-වෙනත් JID එකකට media යැවීමට quality number එකට පෙර phone number/JID එක දාන්න:
+වෙනත් JID එකකට හෝ JID කිහිපයකට media යැවීමට quality number එකට පෙර phone number/JID ලැයිස්තුව දාන්න:
 
 ```text
 94771234567 2
 94771234567@s.whatsapp.net 2
 250298413097117@lid 2
+94771234567,250298413097117@lid 2
 ```
 
-මෙහි `2` යනු quality menu එකේ දෙවැනි quality එකයි. JID එකක් දාන්න පුළුවන් Ownerට පමණයි.
+මෙහි `2` යනු quality menu එකේ දෙවැනි quality එකයි. JID කිහිපයක් comma හෝ space වලින් වෙන් කරන්න. Duplicate JID ඉවත් වෙනවා; උපරිම unique JID 20යි. JID ලැයිස්තුවක් දාන්න පුළුවන් Ownerට පමණයි.
 
-JID එකට ලැබෙන්නේ episode files පමණයි. Files වල නම `S02E01 - ...`, `S02E02 - ...` ලෙස යනවා. Captions සහ per-episode error messages යවන්නේ නැහැ. Season එක අවසානයේ `Complete Season 2 delivered` හෝ missing/failed episodes සහිත summary එක request කළ මුල් chat එකට ලැබෙනවා.
+සියලු destination JID වලට ලැබෙන්නේ episode files පමණයි. HTTP header එක `application/octet-stream` හෝ `video/mp4` වුණත් actual bytes එක video signature එකකට ගැළපෙන්නේ නැත්නම් යවන්නේ නැහැ. Server එකෙන් එවන `.html` filename එකත් භාවිත කරන්නේ නැහැ; extension එක actual video signature එකෙන් තීරණය කරනවා. Files වල නම `S02E01 - ...`, `S02E02 - ...` ලෙස යනවා. Captions, quoted messages, progress සහ per-episode error messages destination JID වලට යවන්නේ නැහැ. Season එක අවසානයේ සියලු JID වලට සියලු files ලැබුණොත් `Complete Season 2 delivered`; නැත්නම් partial delivery summary එක request කළ මුල් chat එකට ලැබෙනවා.
 
-## 6. CineSubz final URL තවමත් timeout වුණොත්
+## 6. HTML files හෝ CineSubz final URL timeout ආවොත්
 
-එක් episode එකක් retry attempts ඉවර වූ පසුත් resolve නොවුණොත් bot එක ඒ episode එක skip කරලා ඊළඟ එකට යනවා. අවසාන summary එකේ `Download links could not be resolved after retries` යටතේ episode number පෙන්වනවා.
+HTML/error page response එකක් ලැබුණොත් එය send නොකර remove කර fresh URL එකක් retry කරනවා. Opaque download URLs හඳුනාගැනීමට Chrome network response එකේ media-like headers ද සලකනවා; නමුත් upload කිරීමට පෙර bytes signature එක අනිවාර්යයෙන් පරීක්ෂා කරනවා. Destination upload එකක transient socket/network error එකක් වුණොත් send attempts 3ක් දක්වා retry කරනවා. එක් episode එකක් retry attempts ඉවර වූ පසුත් resolve නොවුණොත් bot එක ඒ episode එක skip කරලා ඊළඟ එකට යනවා. අවසාන summary එකේ `Download links could not be resolved after retries` යටතේ episode number පෙන්වනවා.
 
 Logs බලන්න:
 

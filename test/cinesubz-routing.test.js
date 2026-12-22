@@ -64,3 +64,68 @@ test('season quality aggregation counts all episodes and marks unavailable ones'
     assert.equal(qualities[0].totalEpisodes, 3);
     assert.deepEqual(qualities[0].missingEpisodes, [2]);
 });
+
+
+test('quality selection accepts multiple destination JIDs separated by commas', () => {
+    assert.deepEqual(parseSelectionReply('94771234567,250298413097117@lid 2'), {
+        selection: 2,
+        deliveryJid: null,
+        deliveryJids: ['94771234567@s.whatsapp.net', '250298413097117@lid']
+    });
+});
+
+test('quality selection accepts multiple destination JIDs separated by spaces and deduplicates them', () => {
+    assert.deepEqual(parseSelectionReply('94771234567 250298413097117@lid 94771234567 3'), {
+        selection: 3,
+        deliveryJid: null,
+        deliveryJids: ['94771234567@s.whatsapp.net', '250298413097117@lid']
+    });
+});
+
+test('multi-destination parsing accepts up to twenty unique JIDs and rejects larger fan-outs', () => {
+    assert.equal(parseSelectionReply('123456789@newsletter 2'), null);
+    const twenty = Array.from({ length: 20 }, (_, index) => `${94770000000 + index}`).join(',') + ' 2';
+    assert.equal(parseSelectionReply(twenty).deliveryJids.length, 20);
+    const twentyOne = Array.from({ length: 21 }, (_, index) => `${94770000000 + index}`).join(',') + ' 2';
+    assert.equal(parseSelectionReply(twentyOne), null);
+});
+
+test('same-quality alternate download buttons are retained as fallback URLs', () => {
+    const qualities = aggregateSeasonQualities([
+        { season: 1, episode: 1, url: 'https://cinesubz.net/episodes/show-1x1/', options: [
+            { quality: '720p', label: '720p Server 1', url: 'https://example.com/primary' },
+            { quality: '720p', label: '720p Server 2', url: 'https://example.com/fallback' }
+        ] }
+    ], [1]);
+    assert.equal(qualities[0].items.length, 1);
+    assert.equal(qualities[0].items[0].url, 'https://example.com/primary');
+    assert.deepEqual(qualities[0].items[0].fallbackUrls, ['https://example.com/fallback']);
+});
+
+
+test('CineSubz resolver accepts opaque links only after a media-like response header', async () => {
+    const { CineSubzBrowser } = await import('../lib/cinesubzResolver.js');
+    const browser = new CineSubzBrowser();
+    browser._acceptFinalUrl = true;
+
+    assert.equal(browser._isMediaResponseCandidate(
+        'https://files.example.test/dl/opaque-token',
+        'Document',
+        { status: 200, headers: { 'content-type': 'application/octet-stream' } }
+    ), true);
+    assert.equal(browser._isMediaResponseCandidate(
+        'https://files.example.test/dl/opaque-token',
+        'Fetch',
+        { status: 206, headers: { 'content-type': 'video/mp4' } }
+    ), true);
+    assert.equal(browser._isMediaResponseCandidate(
+        'https://files.example.test/dl/opaque-token',
+        'Document',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+    ), false);
+    assert.equal(browser._isMediaResponseCandidate(
+        'https://files.example.test/api/data',
+        'XHR',
+        { status: 200, headers: { 'content-type': 'application/json' } }
+    ), false);
+});

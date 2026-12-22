@@ -11,8 +11,10 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 - CineSubz movie, individual episode and TV-series season quality menus.
 - TV-season episodes are queued, downloaded and uploaded one at a time in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
 - Each season file is named with its season/episode number and is sent without a caption, quoted message, or per-file status text.
-- The bot owner can route only the season's media files to another WhatsApp phone number/JID. The destination receives media files only; the final season summary is sent to the chat that requested the download.
-- Each episode's short-lived CineSubz final URL is resolved just before that episode downloads. Link resolution uses retries and restarts the browser between failed attempts; temporary HTTP/download errors are retried too. Missing episodes do not cancel the rest of the season.
+- The bot owner can send one season to up to 20 WhatsApp phone numbers/JIDs in one selection. The same video is downloaded once and sent sequentially to each destination.
+- Destination chats receive media documents only. No menu, progress, error, caption, quote, or completion text is sent to destination JIDs; the final season report stays in the chat that requested the download.
+- CineSubz downloads are checked against the actual file signature before upload. HTTP headers alone are not trusted; HTML/challenge/error pages are rejected even when the host labels them as `application/octet-stream` or `video/mp4`. The saved extension is taken from the detected media type, not a misleading `.html` Content-Disposition filename.
+- Each episode's short-lived CineSubz final URL is resolved just before that episode downloads. Resolution and download use bounded retries, and alternate same-quality links are retained as fallbacks. Missing or failed episodes do not cancel the rest of the season.
 - `.restart` cancels the current job, clears the remaining queue and this bot instance's temporary files, then lets PM2 restart the process. The WhatsApp session is kept.
 
 ## 1. VPS requirements
@@ -103,19 +105,7 @@ google-chrome-stable --version
 
 `cheerio` is required to read CineSubz movie, show and episode pages. Chrome is required to resolve the final download URL. If either is missing, the CineSubz feature will fail before downloading.
 
-### Baileys dependency security note
-
-This project snapshot retains the original `package-lock.json`, which pins `@whiskeysockets/baileys` to `7.0.0`. The Baileys maintainers now advise using `7.2.2` or later because older releases have reported security issues. Before using this snapshot for a production bot, update the dependency in your local project, test it, and commit both package files:
-
-```bash
-npm install --save-exact @whiskeysockets/baileys@7.2.4
-npm test
-git add package.json package-lock.json
-git commit -m "Update Baileys to a supported security release"
-git push origin main
-```
-
-The feature tests in this delivered update were run with the project's existing locked dependencies, not with Baileys `7.2.4`. Back up the private `session/` folder before changing the WhatsApp library version.
+Keep `package.json` and `package-lock.json` together. Use `npm ci` to install the exact locked dependency versions. Do not independently replace the Baileys version on the live VPS without testing and backing up the WhatsApp `session/` folder first.
 
 ## 7. First-time WhatsApp pairing
 
@@ -201,23 +191,24 @@ For a TV show:
 
 At the season menu, you may optionally prefix the season number with a destination number/JID. At the quality menu, the destination can be supplied immediately before the quality number (this is the preferred syntax):
 
+Up to 20 unique destination JIDs can be supplied. Separate them with commas or spaces:
+
 ```text
-94771234567 2
-94771234567@s.whatsapp.net 2
-250298413097117@lid 2
+94771234567,250298413097117@lid 2
+94771234567@s.whatsapp.net 250298413097117@lid 2
 ```
 
-Here `2` is the quality menu choice. The same format works with a full WhatsApp PN JID, an LID JID, or a phone number that can be converted to a PN JID. Only the owner can set an alternate destination.
+Here `2` is the selected quality number. Phone numbers are converted to PN JIDs. Duplicate JIDs are removed. Only the owner can set alternate destinations.
 
-The destination JID receives **media documents only**: no menus, captions, quoted messages, progress updates, or per-episode error notices. The requesting chat receives one final season summary. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
+Each destination JID receives **media documents only**: no menus, captions, quoted messages, progress updates, per-episode error notices or completion texts. The same file is downloaded once and then sent sequentially to each destination. The requesting chat receives one final season summary with episode and total media-copy counts. Temporary WhatsApp transport failures are retried up to three times; a permanent failure for one destination does not block the remaining destinations or later episodes. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
 
 ### CineSubz recovery behavior
 
 - Episode-page scraping retries temporary failures and continues with other episodes if one page still fails.
 - Final-link resolution retries up to the configured/default attempt count and starts a clean headless browser after a failed attempt.
-- If a final link has expired or a download endpoint returns a temporary HTTP/network error, the next download attempt resolves a fresh link and tries again.
+- If a final link has expired, the server returns an HTML/challenge page, or the download endpoint returns a temporary HTTP/network error, the bot rejects the invalid payload and the next attempt resolves a fresh link. When CineSubz lists multiple buttons for the same quality, the remaining same-quality URLs are tried as alternate servers.
 - An episode that still cannot be resolved/downloaded is skipped; the rest of the season continues. The final summary distinguishes page/quality gaps, link-resolution failures and download/upload failures.
-- No bot can guarantee 100% availability when CineSubz or its file host blocks requests, changes its page structure, removes a file, or returns an invalid link. The bot logs the exact episode and reason and continues rather than falsely reporting a complete season.
+- No bot can guarantee 100% availability when CineSubz or its file host blocks requests, changes its page structure, removes a file, or returns an invalid link. The bot logs the exact episode and reason and continues rather than falsely reporting a complete season. A CineSubz download is sent only after the downloaded bytes have a recognised video signature. A video MIME header by itself is never enough.
 
 ## 10. WhatsApp commands
 

@@ -5,7 +5,7 @@ import {
     getTvShowInfo,
     getTvSeasonInfo
 } from '../lib/cinesubz.js';
-import { resolveCineSubzFinalUrl } from '../lib/cinesubzResolver.js';
+import { resolveCineSubzFinalUrl, abortCineSubzResolver } from '../lib/cinesubzResolver.js';
 import { getFileMetaData, formatBytes, cleanFileName } from '../lib/utils.js';
 import { downloadQueue, processQueue, checkDownloadDiskCapacity, isShuttingDown } from '../lib/downloader.js';
 
@@ -112,18 +112,30 @@ export function normalizeDeliveryJid(value) {
  *   9477xxxxxxx@s.whatsapp.net 2 -> deliver media to the supplied JID
  */
 export function parseSelectionReply(text) {
-    const parts = String(text || '').trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 1) {
-        const selection = parseSelection(parts[0]);
-        return selection === null ? null : { selection, deliveryJid: null };
+    const tokens = String(text || '').trim().replace(/[;,]+/g, ' ').split(/\s+/).filter(Boolean);
+    if (!tokens.length) return null;
+
+    const selection = parseSelection(tokens.at(-1));
+    if (selection === null) return null;
+
+    if (tokens.length === 1) return { selection, deliveryJid: null };
+
+    // Accept one or many phone numbers/JIDs before the quality/season number.
+    // Example: 9477...@s.whatsapp.net,2502...@lid 2
+    // Example: 9477... 2502...@lid 2
+    const normalizedJids = tokens.slice(0, -1).map(normalizeDeliveryJid);
+    if (normalizedJids.some((jid) => !jid) || normalizedJids.length === 0) return null;
+    const deliveryJids = [...new Set(normalizedJids)];
+    // A high but finite fan-out cap protects the account from accidental
+    // mass-send input and reduces the risk of WhatsApp rate limiting.
+    const maxDestinations = Math.max(1, Math.min(25, Number.parseInt(process.env.MAX_CINESUBZ_DESTINATIONS || '20', 10) || 20));
+    if (deliveryJids.length > maxDestinations) return null;
+
+    if (deliveryJids.length === 1) {
+        return { selection, deliveryJid: deliveryJids[0] };
     }
-    if (parts.length === 2) {
-        const deliveryJid = normalizeDeliveryJid(parts[0]);
-        const selection = parseSelection(parts[1]);
-        if (!deliveryJid || selection === null) return null;
-        return { selection, deliveryJid };
-    }
-    return null;
+
+    return { selection, deliveryJid: null, deliveryJids };
 }
 
 function seasonFileName(sourceName, season, episode) {
@@ -161,7 +173,7 @@ function formatSeasonQualityMenu(info) {
         `📀 *Season ${info.season}* • ${info.totalEpisodes} episodes`,
         '',
         '*Select a quality for all episodes.* Reply with its number:',
-        '_Owner: put the destination phone/JID before the quality number to send media only, e.g. 94771234567 2._',
+        '_Owner: put up to 20 destination phone numbers/JIDs before the quality number (comma-separated), e.g. 94771234567,250298413097117@lid 2. Destinations receive files only._',
         ''
     ];
 
@@ -181,7 +193,7 @@ function formatSeasonsMenu(show) {
         `📺 *${show.title}*`,
         '',
         '*Select a season.* Reply with its number:',
-        '_Owner: put the destination phone/JID before the season number, e.g. 94771234567 1._',
+        '_Owner: optional destinations (up to 20) can be entered before the season number, e.g. 94771234567,250298413097117@lid 1._',
         ''
     ];
 
@@ -214,55 +226,49 @@ async function queueSingleChoice(sock, from, msg, state, choice) {
         `⏳ *Preparing download...*\n\n${state.source === 'episode' ? '📺' : '🎬'} *${state.title}*\n🎞 *Quality:* ${choice.quality}`
     );
 
-    let finalUrl;
-    let metadata;
-    try {
-        finalUrl = await resolveCineSubzFinalUrl(choice.url);
-        if (isShuttingDown()) return;
-        metadata = await getFileMetaData(finalUrl);
-        if (isShuttingDown()) return;
-    } catch (error) {
-        if (isShuttingDown()) return;
-        console.error(`CineSubz resolve error (${state.title} ${choice.quality}):`, error.message || error);
-        await react(sock, from, msg, '❌');
-        await reply(sock, from, msg, `❌ *Could not prepare the download.*\n\n${shortError(error)}`);
-        return;
-    }
-
-    if (isShuttingDown()) return;
-    const disk = await checkDownloadDiskCapacity(metadata.sizeInBytes);
-    if (!disk.sufficient) {
-        await react(sock, from, msg, '❌');
-        await reply(
-            sock,
-            from,
-            msg,
-            `❌ *Not Enough Disk Space*\n\n📄 *File:* ${metadata.fileName}\n📊 *Size:* ${metadata.fileSize}\n💽 *Free Disk:* ${formatBytes(disk.freeBytes)}\n🛡️ *Required (including safety reserve):* ${formatBytes(disk.requiredBytes)}\n\n_Delete old files or increase VPS storage, then try again._`
-        );
-        return;
-    }
-
-    if (isShuttingDown()) return;
-    downloadQueue.push({
-        url: finalUrl,
+    // Keep the CineSubz intermediate link and resolve it at the head of the
+    // download queue. This means expired URLs and HTML challenge pages can be
+    // retried with a fresh browser/session instead of being sent as .html files.
+    const fallbackUrls = [...new Set([choice.url, ...(choice.fallbackUrls || [])].filter(Boolean))];
+    let nextSourceIndex = 0;
+    const task = {
+        url: fallbackUrls[0],
+        maxDownloadAttempts: Math.min(5, Math.max(2, fallbackUrls.length + 1)),
+        onDownloadRetry: async () => {
+            // A fresh browser profile avoids reusing a challenged/stale tab
+            // after the remote host returned HTML or an expired signed file.
+            abortCineSubzResolver();
+        },
+        resolveUrl: async () => {
+            let lastError;
+            for (let offset = 0; offset < fallbackUrls.length; offset++) {
+                const sourceUrl = fallbackUrls[nextSourceIndex % fallbackUrls.length];
+                nextSourceIndex += 1;
+                try {
+                    return await resolveCineSubzFinalUrl(sourceUrl, { retries: 3 });
+                } catch (error) {
+                    lastError = error;
+                    console.warn(`[CineSubz] Single-file source failed: ${error?.message || error}`);
+                    if (isShuttingDown()) throw error;
+                }
+            }
+            throw lastError || new Error('No usable CineSubz download link was found.');
+        },
         from,
         msg,
-        fileName: metadata.fileName,
-        fileSize: metadata.fileSize,
-        sizeInBytes: metadata.sizeInBytes,
+        fileName: cleanFileName(`${state.title} ${choice.quality || 'download'}.mp4`),
+        fileSize: 'Unknown until download',
+        sizeInBytes: 0,
+        validateMedia: true,
         status: 'pending'
-    });
-
+    };
+    downloadQueue.push(task);
     const position = downloadQueue.length;
-    console.log(
-        `[CineSubz] queued "${metadata.fileName}" (${metadata.fileSize}) for ${from} at position ${position}`
-    );
-
     await reply(
         sock,
         from,
         msg,
-        `📥 *Added to Queue*\n\n📄 *File:* ${metadata.fileName}\n📊 *Size:* ${metadata.fileSize}\n🔢 *Queue Position:* ${position}\n\n_The file will be sent here automatically when it finishes._`
+        `📥 *Added to Queue*\n\n🎬 *${state.title}*\n🎞 *Quality:* ${choice.quality}\n🔢 *Queue Position:* ${position}\n\n_The bot will verify the downloaded file before sending it._`
     );
     processQueue(sock);
 }
@@ -275,7 +281,7 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
     // queue, not while preparing the whole season. This avoids signed links
     // expiring while earlier episodes are being downloaded/uploaded.
     const items = orderSeasonItems(choice.items);
-    const destinationJid = state.deliveryJid || from;
+    const destinationJids = [...new Set((state.deliveryJids?.length ? state.deliveryJids : state.deliveryJid ? [state.deliveryJid] : [from]).filter(Boolean))];
     const unavailableEpisodes = [...new Set(choice.missingEpisodes || [])].sort((a, b) => a - b);
     const scrapeFailedSet = new Set((state.scrapeFailures || []).map((item) => Number(item.episode)));
     const pageFailedEpisodes = unavailableEpisodes.filter((number) => scrapeFailedSet.has(number));
@@ -313,11 +319,15 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
         remaining: items.length,
         from,
         msg,
-        deliveryJid: destinationJid,
+        deliveryJids: destinationJids,
         unavailableEpisodes: qualityMissingEpisodes,
         pageFailedEpisodes,
         resolveFailedEpisodeNumbers: [],
+        downloadFailedEpisodeNumbers: [],
         deliveryFailedEpisodeNumbers: [],
+        failureReasons: {},
+        recipientFailureCounts: {},
+        deliveredCopies: 0,
         cancelled: false,
         reported: false
     };
@@ -325,18 +335,35 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
     items.forEach((item) => {
         const baseName = `${state.title} ${choice.quality || choice.label}.mp4`;
         const fileName = seasonFileName(baseName, state.season, item.episode);
+        const sourceUrls = [...new Set([item.url, ...(item.fallbackUrls || [])].filter(Boolean))];
+        let nextSourceIndex = 0;
         const task = {
             // This is the CineSubz intermediate page. downloader.js resolves
             // it just before each download, with retry/fresh-browser handling.
-            url: item.url,
-            resolveUrl: () => resolveCineSubzFinalUrl(item.url),
+            url: sourceUrls[0],
+            maxDownloadAttempts: Math.min(5, Math.max(2, sourceUrls.length + 1)),
+            onDownloadRetry: async () => {
+                abortCineSubzResolver();
+            },
+            resolveUrl: async () => {
+                let lastError;
+                for (let offset = 0; offset < sourceUrls.length; offset++) {
+                    const sourceUrl = sourceUrls[nextSourceIndex % sourceUrls.length];
+                    nextSourceIndex += 1;
+                    try { return await resolveCineSubzFinalUrl(sourceUrl, { retries: 3 }); }
+                    catch (error) { lastError = error; console.warn(`[CineSubz] S${padEpisode(state.season)}E${padEpisode(item.episode)} source failed: ${error?.message || error}`); if (isShuttingDown()) throw error; }
+                }
+                throw lastError || new Error('No usable episode download link was found.');
+            },
             from,
-            deliveryJid: destinationJid,
+            deliveryJids: destinationJids,
+            deliveryJid: destinationJids[0],
             msg,
             fileName,
             preserveFileName: false,
             fileSize: 'Unknown until download',
             sizeInBytes: 0,
+            validateMedia: true,
             seasonNumber: state.season,
             episodeNumber: item.episode,
             batch,
@@ -345,7 +372,7 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
         downloadQueue.push(task);
         console.log(
             `[CineSubz] queued S${padEpisode(state.season)}E${padEpisode(item.episode)} ` +
-            `(${choice.quality || choice.label}) for delivery to ${destinationJid}`
+            `(${choice.quality || choice.label}) for ${destinationJids.length} destination(s)`
         );
     });
 
@@ -358,9 +385,9 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
         `🎞 Quality: ${choice.label}`,
         `📦 Files in queue: ${items.length}/${state.totalEpisodes}`,
         `🔢 First queue position: ${firstPosition}`,
-        state.deliveryJid ? `📤 Media destination: ${destinationJid}` : '',
+        state.deliveryJids?.length || state.deliveryJid ? `📤 Media destinations: ${destinationJids.length}` : '',
         '_Episodes will be resolved, downloaded and sent one by one in ascending episode order._',
-        '_The destination receives media files only. Final status is sent to this chat._'
+        '_Destination chats receive media files only; errors and the final report stay in this chat._'
     ].filter(Boolean).join('\n'));
 
     processQueue(sock);
@@ -445,7 +472,7 @@ async function handleLink(sock, msg, from, key, parsed) {
     }
 }
 
-async function handleSeasonSelection(sock, msg, from, key, state, index, deliveryJid = null) {
+async function handleSeasonSelection(sock, msg, from, key, state, index, deliveryJids = null) {
     if (isShuttingDown()) return;
     const season = state.seasons[index];
     pendingSelections.delete(key);
@@ -471,7 +498,8 @@ async function handleSeasonSelection(sock, msg, from, key, state, index, deliver
             totalEpisodes: info.totalEpisodes,
             scrapeFailures: info.scrapeFailures || [],
             choices: info.qualities,
-            deliveryJid: deliveryJid || state.deliveryJid || null
+            deliveryJids: deliveryJids || state.deliveryJids || (state.deliveryJid ? [state.deliveryJid] : null),
+            deliveryJid: deliveryJids?.length === 1 ? deliveryJids[0] : state.deliveryJid || null
         });
         await reply(sock, from, msg, formatSeasonQualityMenu(info));
     } catch (error) {
@@ -515,17 +543,18 @@ export async function handleCineSubzMessage(sock, msg, from, textMessage, key, {
     const parsedReply = parseSelectionReply(textMessage);
     if (!parsedReply) return false;
 
-    if (parsedReply.deliveryJid && !isOwner) {
-        await reply(sock, from, msg, '⛔ Only the bot owner can send season files to another WhatsApp JID.');
+    const requestedJids = parsedReply.deliveryJids || (parsedReply.deliveryJid ? [parsedReply.deliveryJid] : null);
+    if (requestedJids?.length && !isOwner) {
+        await reply(sock, from, msg, '⛔ Only the bot owner can send season files to other WhatsApp JIDs.');
         return true;
     }
-    if (parsedReply.deliveryJid && state.kind === 'quality' && state.source !== 'tv') {
-        await reply(sock, from, msg, 'ℹ️ JID delivery is currently supported for TV season downloads only.');
+    if (requestedJids?.length && state.kind === 'quality' && state.source !== 'tv') {
+        await reply(sock, from, msg, 'ℹ️ JID delivery is supported for TV season downloads only.');
         return true;
     }
 
     const selection = parsedReply.selection;
-    const deliveryJid = parsedReply.deliveryJid || state.deliveryJid || null;
+    const deliveryJids = requestedJids || state.deliveryJids || (state.deliveryJid ? [state.deliveryJid] : null);
 
     if (selection === 0) {
         pendingSelections.delete(conversationKey);
@@ -546,13 +575,13 @@ export async function handleCineSubzMessage(sock, msg, from, textMessage, key, {
     }
 
     if (state.kind === 'season') {
-        await handleSeasonSelection(sock, msg, from, conversationKey, state, selection - 1, deliveryJid);
+        await handleSeasonSelection(sock, msg, from, conversationKey, state, selection - 1, deliveryJids);
         return true;
     }
 
     const choice = state.choices[selection - 1];
     pendingSelections.delete(conversationKey);
-    const selectedState = { ...state, deliveryJid };
+    const selectedState = { ...state, deliveryJids, deliveryJid: deliveryJids?.length === 1 ? deliveryJids[0] : null };
     await react(sock, from, msg, '⏳');
 
     try {

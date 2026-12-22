@@ -119,7 +119,7 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
             `🔹 *${config.prefix}cine <CineSubz URL>*\n` +
             `└ Open a movie, episode or TV-season quality menu.\n` +
             `└ TV episodes download and send one by one in S01E01, S01E02 order. Files have no captions; one season summary arrives at the end.\n` +
-            `└ Owner-only JID delivery: put the destination before the quality number, e.g. \`94771234567 2\`. The JID receives files only.\n\n` +
+            `└ Owner-only multi-JID delivery: put up to 20 phone numbers/JIDs before the quality number, e.g. \`94771234567,250298413097117@lid 2\`. Destinations receive files only.\n\n` +
             `🔒 *${config.prefix}restart* (owner only)\n` +
             `└ Restart the bot through PM2 without removing its WhatsApp session.\n\n` +
             `🖥️ *${config.prefix}sys*\n` +
