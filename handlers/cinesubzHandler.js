@@ -138,17 +138,6 @@ function seasonFileName(sourceName, season, episode) {
     return `${safeBase}${extension}`;
 }
 
-function seasonEpisodeCaption(state, item, index, total, isCompleteSeason) {
-    const heading = index === 0
-        ? (isCompleteSeason ? `✅ *Complete Season ${state.season}*` : `📦 *Season ${state.season} — ${total} files*`)
-        : `📀 *Season ${state.season}*`;
-    return [
-        `📺 *${state.title}*`,
-        heading,
-        `🎞 *Episode:* S${padEpisode(state.season)}E${padEpisode(item.episode)} (${index + 1}/${total})`
-    ].join('\n');
-}
-
 function formatQualityMenu(info) {
     const icon = info.kind === 'movie' ? '🎬' : '📺';
     const lines = [
@@ -172,7 +161,7 @@ function formatSeasonQualityMenu(info) {
         `📀 *Season ${info.season}* • ${info.totalEpisodes} episodes`,
         '',
         '*Select a quality for all episodes.* Reply with its number:',
-        '_Owner can prefix a phone number/JID to route only the files, e.g. 94771234567 1._',
+        '_Owner: put the destination phone/JID before the quality number to send media only, e.g. 94771234567 2._',
         ''
     ];
 
@@ -192,7 +181,7 @@ function formatSeasonsMenu(show) {
         `📺 *${show.title}*`,
         '',
         '*Select a season.* Reply with its number:',
-        '_Owner can prefix a phone number/JID to route only the files, e.g. 94771234567 1._',
+        '_Owner: put the destination phone/JID before the season number, e.g. 94771234567 1._',
         ''
     ];
 
@@ -281,138 +270,100 @@ async function queueSingleChoice(sock, from, msg, state, choice) {
 async function queueSeasonChoice(sock, from, msg, state, choice) {
     if (isShuttingDown()) return;
 
-    // Always enforce ascending episode order immediately before queueing. The
-    // parser also sorts show links, but this protects us from later changes.
+    // The queue is FIFO. Sort once and enqueue in episode order. Resolve each
+    // short-lived CineSubz URL only when its episode reaches the front of the
+    // queue, not while preparing the whole season. This avoids signed links
+    // expiring while earlier episodes are being downloaded/uploaded.
     const items = orderSeasonItems(choice.items);
-    const missing = choice.missingEpisodes || [];
     const destinationJid = state.deliveryJid || from;
+    const unavailableEpisodes = [...new Set(choice.missingEpisodes || [])].sort((a, b) => a - b);
+    const scrapeFailedSet = new Set((state.scrapeFailures || []).map((item) => Number(item.episode)));
+    const pageFailedEpisodes = unavailableEpisodes.filter((number) => scrapeFailedSet.has(number));
+    const qualityMissingEpisodes = unavailableEpisodes.filter((number) => !scrapeFailedSet.has(number));
 
-    let intro = `⏳ *Preparing ${items.length} episode${items.length === 1 ? '' : 's'}...*\n\n📺 *${state.title}* — Season ${state.season}\n🎞 *Quality:* ${choice.label}`;
-    if (missing.length > 0) {
-        intro += `\n\n⚠️ *Not available on CineSubz:* ${episodeList(missing)}`;
-    }
-    if (state.deliveryJid) {
-        intro += `\n\n📤 *Media destination:* ${state.deliveryJid}\n_Only episode files will be sent to that JID. Menus and status updates remain in this chat._`;
-    }
-    intro += '\n\n_Files will be downloaded and sent one by one in episode order._';
-    await reply(sock, from, msg, intro);
-
-    const queued = [];
-    const failed = [];
-
-    // Resolve and preflight every link before starting the queue. This keeps
-    // the season's episodes together and guarantees the queue insertion order.
-    for (const item of items) {
-        if (isShuttingDown()) break;
-
-        try {
-            const finalUrl = await resolveCineSubzFinalUrl(item.url);
-            if (isShuttingDown()) break;
-            const metadata = await getFileMetaData(finalUrl);
-            if (isShuttingDown()) break;
-            const disk = await checkDownloadDiskCapacity(metadata.sizeInBytes);
-            if (isShuttingDown()) break;
-            if (!disk.sufficient) {
-                throw new Error(
-                    `not enough disk space for ${metadata.fileSize}; free ${formatBytes(disk.freeBytes)}, ` +
-                    `required ${formatBytes(disk.requiredBytes)} including the safety reserve`
-                );
-            }
-
-            queued.push({
-                ...item,
-                url: finalUrl,
-                fileName: seasonFileName(metadata.fileName, state.season, item.episode),
-                fileSize: metadata.fileSize,
-                sizeInBytes: metadata.sizeInBytes
-            });
-        } catch (error) {
-            if (isShuttingDown()) break;
-            console.error(
-                `CineSubz episode error S${padEpisode(state.season)}E${padEpisode(item.episode)} (${state.title}):`,
-                error.message || error
-            );
-            failed.push({ episode: item.episode, error: shortError(error) });
-        }
-    }
-
-    if (isShuttingDown()) return;
-
-    if (queued.length > 0) {
-        const isCompleteSeason = queued.length === state.totalEpisodes &&
-            missing.length === 0 && failed.length === 0;
-        const batch = {
-            title: state.title,
-            season: state.season,
-            quality: choice.label,
-            totalEpisodes: state.totalEpisodes,
-            queuedCount: queued.length,
-            succeeded: 0,
-            failed: 0,
-            remaining: queued.length,
-            from,
-            msg,
-            deliveryJid: destinationJid,
-            cancelled: false,
-            reported: false
-        };
-
-        queued.forEach((item, index) => {
-            const task = {
-                url: item.url,
-                from,
-                deliveryJid: destinationJid,
-                msg,
-                fileName: item.fileName,
-                fileSize: item.fileSize,
-                sizeInBytes: item.sizeInBytes,
-                caption: seasonEpisodeCaption(state, item, index, queued.length, isCompleteSeason),
-                preserveFileName: true,
-                batch,
-                status: 'pending'
-            };
-            downloadQueue.push(task);
-            console.log(
-                `[CineSubz] queued S${padEpisode(state.season)}E${padEpisode(item.episode)} ` +
-                `"${item.fileName}" (${item.fileSize}) for ${destinationJid}`
-            );
-        });
-
-        const position = downloadQueue.length - queued.length + 1;
-        let summary = [
-            '✅ *Season download queue updated*',
+    if (items.length === 0) {
+        await reply(sock, from, msg, [
+            `⚠️ *Season ${state.season} could not be queued.*`,
             '',
             `📺 *${state.title}*`,
-            `📀 Season ${state.season}`,
-            `🎞 Quality: ${choice.label}`,
-            `📥 Queued: ${queued.length}/${state.totalEpisodes} episodes`,
-            `🔢 First queue position: ${position}`,
-            `📤 Destination: ${destinationJid}`,
-            '_Episodes will be sent in ascending order (E01, E02, E03...)._'
-        ].join('\n');
-
-        if (missing.length > 0) {
-            summary += `\n\n⚠️ *Not available on CineSubz:* ${episodeList(missing)}`;
-        }
-        await react(sock, from, msg, '✅');
-        await reply(sock, from, msg, summary);
-        processQueue(sock);
-    } else {
-        await react(sock, from, msg, '❌');
-        await reply(sock, from, msg, '❌ No episode files could be prepared for this season.');
+            `No episode has a ${choice.label} download link on CineSubz.`,
+            pageFailedEpisodes.length ? `Episode pages unavailable: ${episodeList(pageFailedEpisodes)}.` : ''
+        ].filter(Boolean).join('\n'));
+        return;
     }
 
-    if (failed.length > 0) {
-        const failureLines = failed.map(
-            (failure) => `• E${padEpisode(failure.episode)} — ${failure.error}`
+    const disk = await checkDownloadDiskCapacity(0);
+    if (!disk.sufficient) {
+        await reply(sock, from, msg,
+            `❌ *Not enough disk space to start this season.*\n\n` +
+            `💽 Free: ${formatBytes(disk.freeBytes)}\n` +
+            `🛡️ Keep at least ${formatBytes(disk.requiredBytes)} free, including the safety reserve.`
         );
-        await reply(
-            sock,
+        return;
+    }
+
+    const batch = {
+        title: state.title,
+        season: state.season,
+        quality: choice.label,
+        totalEpisodes: state.totalEpisodes,
+        queuedCount: items.length,
+        succeeded: 0,
+        failed: 0,
+        remaining: items.length,
+        from,
+        msg,
+        deliveryJid: destinationJid,
+        unavailableEpisodes: qualityMissingEpisodes,
+        pageFailedEpisodes,
+        resolveFailedEpisodeNumbers: [],
+        deliveryFailedEpisodeNumbers: [],
+        cancelled: false,
+        reported: false
+    };
+
+    items.forEach((item) => {
+        const baseName = `${state.title} ${choice.quality || choice.label}.mp4`;
+        const fileName = seasonFileName(baseName, state.season, item.episode);
+        const task = {
+            // This is the CineSubz intermediate page. downloader.js resolves
+            // it just before each download, with retry/fresh-browser handling.
+            url: item.url,
+            resolveUrl: () => resolveCineSubzFinalUrl(item.url),
             from,
+            deliveryJid: destinationJid,
             msg,
-            `❌ *Could not prepare ${failed.length} episode${failed.length === 1 ? '' : 's'}*\n\n${failureLines.join('\n')}`
+            fileName,
+            preserveFileName: false,
+            fileSize: 'Unknown until download',
+            sizeInBytes: 0,
+            seasonNumber: state.season,
+            episodeNumber: item.episode,
+            batch,
+            status: 'pending'
+        };
+        downloadQueue.push(task);
+        console.log(
+            `[CineSubz] queued S${padEpisode(state.season)}E${padEpisode(item.episode)} ` +
+            `(${choice.quality || choice.label}) for delivery to ${destinationJid}`
         );
-    }
+    });
+
+    const firstPosition = Math.max(1, downloadQueue.length - items.length + 1);
+    await react(sock, from, msg, '✅');
+    await reply(sock, from, msg, [
+        `📥 *Season ${state.season} added to the download queue.*`,
+        '',
+        `📺 *${state.title}*`,
+        `🎞 Quality: ${choice.label}`,
+        `📦 Files in queue: ${items.length}/${state.totalEpisodes}`,
+        `🔢 First queue position: ${firstPosition}`,
+        state.deliveryJid ? `📤 Media destination: ${destinationJid}` : '',
+        '_Episodes will be resolved, downloaded and sent one by one in ascending episode order._',
+        '_The destination receives media files only. Final status is sent to this chat._'
+    ].filter(Boolean).join('\n'));
+
+    processQueue(sock);
 }
 async function handleLink(sock, msg, from, key, parsed) {
     if (isShuttingDown()) return;
@@ -441,7 +392,7 @@ async function handleLink(sock, msg, from, key, parsed) {
         if (isShuttingDown()) return;
 
         if (parsed.season !== null) {
-            const info = await getTvSeasonInfo(parsed.url, parsed.season);
+            const info = await getTvSeasonInfo(parsed.url, parsed.season, show);
             if (isShuttingDown()) return;
             remember(key, {
                 kind: 'quality',
@@ -449,6 +400,7 @@ async function handleLink(sock, msg, from, key, parsed) {
                 title: info.title,
                 season: info.season,
                 totalEpisodes: info.totalEpisodes,
+                scrapeFailures: info.scrapeFailures || [],
                 choices: info.qualities
             });
             await reply(sock, from, msg, formatSeasonQualityMenu(info));
@@ -456,7 +408,7 @@ async function handleLink(sock, msg, from, key, parsed) {
         }
 
         if (show.seasons.length === 1) {
-            const info = await getTvSeasonInfo(parsed.url, show.seasons[0].season);
+            const info = await getTvSeasonInfo(parsed.url, show.seasons[0].season, show);
             if (isShuttingDown()) return;
             remember(key, {
                 kind: 'quality',
@@ -464,6 +416,7 @@ async function handleLink(sock, msg, from, key, parsed) {
                 title: info.title,
                 season: info.season,
                 totalEpisodes: info.totalEpisodes,
+                scrapeFailures: info.scrapeFailures || [],
                 choices: info.qualities
             });
             await reply(sock, from, msg, formatSeasonQualityMenu(info));
@@ -474,7 +427,8 @@ async function handleLink(sock, msg, from, key, parsed) {
             kind: 'season',
             showUrl: parsed.url,
             title: show.title,
-            seasons: show.seasons
+            seasons: show.seasons,
+            episodes: show.episodes
         });
         await reply(sock, from, msg, formatSeasonsMenu(show));
     } catch (error) {
@@ -504,7 +458,10 @@ async function handleSeasonSelection(sock, msg, from, key, state, index, deliver
     );
 
     try {
-        const info = await getTvSeasonInfo(state.showUrl, season.season);
+        const info = await getTvSeasonInfo(state.showUrl, season.season, {
+            kind: 'tv', url: state.showUrl, title: state.title,
+            seasons: state.seasons, episodes: state.episodes || []
+        });
         if (isShuttingDown()) return;
         remember(key, {
             kind: 'quality',
@@ -512,6 +469,7 @@ async function handleSeasonSelection(sock, msg, from, key, state, index, deliver
             title: info.title,
             season: info.season,
             totalEpisodes: info.totalEpisodes,
+            scrapeFailures: info.scrapeFailures || [],
             choices: info.qualities,
             deliveryJid: deliveryJid || state.deliveryJid || null
         });
@@ -530,13 +488,21 @@ async function handleSeasonSelection(sock, msg, from, key, state, index, deliver
 }
 
 /**
- * Handle a bare CineSubz URL or a numeric quality/season reply.
+ * Handle .cine <CineSubz URL>, a bare CineSubz URL, or a numeric reply.
  * Returns true when the message belonged to this flow.
  */
 export async function handleCineSubzMessage(sock, msg, from, textMessage, key, { isOwner = false } = {}) {
     if (isShuttingDown()) return true;
     const conversationKey = key || getCinesubzConversationKey(from, msg);
-    const parsed = extractCineSubzUrl(textMessage);
+    const incomingText = String(textMessage || '').trim();
+    const isCineCommand = /^\.cine(?:\s|$)/i.test(incomingText);
+    const cinePayload = isCineCommand ? incomingText.replace(/^\.cine\s*/i, '').trim() : incomingText;
+    const parsed = extractCineSubzUrl(cinePayload);
+
+    if (isCineCommand && !parsed) {
+        await reply(sock, from, msg, 'Use: `.cine https://cinesubz.net/movies/...` or `.cine https://cinesubz.net/tvshows/...`');
+        return true;
+    }
 
     if (parsed) {
         await handleLink(sock, msg, from, conversationKey, parsed);
@@ -619,7 +585,6 @@ export const __test = {
     normalizeDeliveryJid,
     orderSeasonItems,
     seasonFileName,
-    seasonEpisodeCaption,
     formatQualityMenu,
     formatSeasonQualityMenu,
     formatSeasonsMenu

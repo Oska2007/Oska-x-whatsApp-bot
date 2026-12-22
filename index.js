@@ -384,10 +384,14 @@ async function connectToWhatsApp() {
                                     msg.message.imageMessage?.caption ||
                                     msg.message.videoMessage?.caption || '';
 
-                // Bare CineSubz links open the quality picker; a numeric reply
-                // selects an option from that chat's pending menu. Normal bot
-                // commands keep their existing "." prefix.
-                if (!textMessage.startsWith(config.prefix)) {
+                // CineSubz can be started explicitly with `.cine <URL>`.
+                // Bare supported CineSubz URLs and menu-number replies remain
+                // backward compatible. Other prefixed commands go to the
+                // normal command handler.
+                const cineCommandPrefix = `${config.prefix}cine`;
+                const isCineCommand = textMessage.toLowerCase() === cineCommandPrefix.toLowerCase() ||
+                    textMessage.toLowerCase().startsWith(`${cineCommandPrefix.toLowerCase()} `);
+                if (isCineCommand || !textMessage.startsWith(config.prefix)) {
                     const conversationKey = getCinesubzConversationKey(from, msg);
                     await handleCineSubzMessage(sock, msg, from, textMessage, conversationKey, { isOwner: Boolean(isOwner || msg.key.fromMe) });
                     return;

@@ -9,9 +9,10 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 - Processes one download/upload job at a time.
 - Keeps each PM2 instance's download and Baileys temporary files in separate folders.
 - CineSubz movie, individual episode and TV-series season quality menus.
-- TV-season episodes are queued in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
-- Season episode filenames are prefixed with their season/episode number and each document carries an identifying caption.
-- The bot owner can route only the season's media files to another WhatsApp phone number/JID. The menus, progress and completion message stay in the chat that made the request.
+- TV-season episodes are queued, downloaded and uploaded one at a time in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
+- Each season file is named with its season/episode number and is sent without a caption, quoted message, or per-file status text.
+- The bot owner can route only the season's media files to another WhatsApp phone number/JID. The destination receives media files only; the final season summary is sent to the chat that requested the download.
+- Each episode's short-lived CineSubz final URL is resolved just before that episode downloads. Link resolution uses retries and restarts the browser between failed attempts; temporary HTTP/download errors are retried too. Missing episodes do not cancel the rest of the season.
 - `.restart` cancels the current job, clears the remaining queue and this bot instance's temporary files, then lets PM2 restart the process. The WhatsApp session is kept.
 
 ## 1. VPS requirements
@@ -178,28 +179,45 @@ Do not start two PM2 processes against the same `session/` folder. If you need a
 
 ## 9. CineSubz: movie and TV-season flow
 
-Send a CineSubz movie, TV show or individual episode page link to the bot. For a TV show:
+Start a CineSubz flow with the explicit command:
+
+```text
+.cine https://cinesubz.net/movies/movie-name/
+.cine https://cinesubz.net/tvshows/show-name/
+```
+
+Bare supported CineSubz links are also accepted for backward compatibility. A TV season page or individual episode page is supported too.
+
+For a TV show:
 
 1. The bot reads the available seasons and asks you to choose one.
-2. It reads each episode page and displays available qualities for the selected season.
-3. When you choose a quality, the bot prepares the episode links, orders them by episode number and adds the files to the queue in that order.
-4. The queue downloads and uploads one file at a time. Filenames are prefixed with `S01E01`, `S01E02`, etc. Captions identify the show, season and episode.
-5. At the end, the bot reports how many files uploaded successfully and whether any episode was unavailable or failed.
+2. It reads episode pages with low concurrency and retries. If one episode page is temporarily unavailable, the other episodes remain available and the quality menu shows which episodes do not have that quality.
+3. Select the quality. The selected episode tasks enter the single FIFO queue in numeric order (`S01E01`, `S01E02`, `S01E03`...).
+4. The bot resolves each short-lived final download URL only when that episode reaches the front of the queue. This reduces the chance that a signed link expires while earlier episodes are downloading or uploading.
+5. Each episode downloads and uploads before the next episode starts. The file name begins with `SxxExx - `. Season documents are sent without a caption, quote, reaction, or per-file status message.
+6. At the end, one summary is sent to the chat that requested the season. A fully successful season is labelled `Complete Season N`; missing, unresolved or failed episodes are listed in the summary.
 
-A selected quality may not exist for every episode. The quality menu shows the available count and missing episode numbers. Missing episodes are not silently treated as downloaded.
+### Send season files to another JID (owner only)
 
-### Send the season's files to another JID (owner only)
+At the season menu, you may optionally prefix the season number with a destination number/JID. At the quality menu, the destination can be supplied immediately before the quality number (this is the preferred syntax):
 
-The owner can put the destination phone number or JID **before** the menu number. The actual media documents go to that destination; quality menus, progress updates and the final status stay in the original chat.
+```text
+94771234567 2
+94771234567@s.whatsapp.net 2
+250298413097117@lid 2
+```
 
-Examples:
+Here `2` is the quality menu choice. The same format works with a full WhatsApp PN JID, an LID JID, or a phone number that can be converted to a PN JID. Only the owner can set an alternate destination.
 
-- At the season menu: `94771234567 1` means choose Season 1 and send its files to `94771234567@s.whatsapp.net`.
-- At the quality menu: `94771234567 2` means choose quality 2 and route the season files to that number.
-- If a destination was selected at the season menu, the next quality reply can simply be `2`.
-- A full JID can also be used, for example: `94771234567@s.whatsapp.net 2`.
+The destination JID receives **media documents only**: no menus, captions, quoted messages, progress updates, or per-episode error notices. The requesting chat receives one final season summary. The bot cannot create a real WhatsApp folder, so the `SxxExx - ` filenames keep the files in order in the destination chat.
 
-Only the bot owner may set a destination JID. The first file's caption identifies the season (for a full set it says `Complete Season 1`); every file is named and captioned with its episode number. WhatsApp does not create a real folder for separate media messages, so the bot keeps the episodes together in the chat and labels them clearly.
+### CineSubz recovery behavior
+
+- Episode-page scraping retries temporary failures and continues with other episodes if one page still fails.
+- Final-link resolution retries up to the configured/default attempt count and starts a clean headless browser after a failed attempt.
+- If a final link has expired or a download endpoint returns a temporary HTTP/network error, the next download attempt resolves a fresh link and tries again.
+- An episode that still cannot be resolved/downloaded is skipped; the rest of the season continues. The final summary distinguishes page/quality gaps, link-resolution failures and download/upload failures.
+- No bot can guarantee 100% availability when CineSubz or its file host blocks requests, changes its page structure, removes a file, or returns an invalid link. The bot logs the exact episode and reason and continues rather than falsely reporting a complete season.
 
 ## 10. WhatsApp commands
 
@@ -208,6 +226,7 @@ All commands use the `.` prefix by default.
 | Command | Description |
 |---|---|
 | `.menu` | Show command list |
+| `.cine <CineSubz URL>` | Open the CineSubz movie, episode or TV-season selector |
 | `.dl <direct-url>` | Add a direct file URL to the queue |
 | `.qf <queue-number>` | Move a queued item toward the front |
 | `.qf <direct-url>` | Add a direct URL as the next priority item |
@@ -285,9 +304,9 @@ which google-chrome-stable
 
 If Chrome is installed in a different path, set `CHROME_PATH` in the PM2 environment to the full executable path. If it needs no-sandbox mode, start it with `CHROME_NO_SANDBOX=1`.
 
-### CineSubz access denied / download page timeout
+### CineSubz final download URL timeout
 
-The site can change its page structure or refuse automated browser requests. Check the current log first:
+The resolver retries and creates a fresh Chrome profile after a failed attempt. If all attempts fail, the episode is skipped and listed in the final season summary. The site/file host can still block requests or change its page; this cannot be guaranteed away by bot code. Check the current log first:
 
 ```bash
 pm2 logs wa-bot --lines 100

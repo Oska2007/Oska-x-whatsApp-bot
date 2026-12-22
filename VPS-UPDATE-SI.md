@@ -1,73 +1,153 @@
-# WhatsApp Bot – VPS Update (Sinhala)
+# WhatsApp Bot v4 – VPS Update Guide (සිංහල)
 
-මෙම update එක දැනට තිබෙන WhatsApp session එක, `.env`, සහ `node_modules` overwrite කරන්නේ නැහැ. `.restart` command එකෙන් එම PM2 instance එකේ active/queued jobs නවත්වලා එහිම temporary job files clear කරනවා. වෙනත් PM2 instance එකක temp files හෝ WhatsApp session එක delete කරන්නේ නැහැ.
+මෙම update එක CineSubz Season processing එක නැවත සකස් කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා.
 
-## 1. ZIP එක VPS එකට upload කරන්න
+## මේ update එකේ වෙනස්කම්
 
-`Oska-x-whatsApp-bot-clean-restart-v2.zip` file එක WinSCP හරහා `/home/ubuntu/` වෙත upload කරන්න.
+- TV Season එකේ episode pages එකින් එකට සීමා නොකර, concurrency 2කින් load කරලා transient page failures retry කරනවා. එක episode page එක fail වුණත් ඉතිරි episode menu එක ලබාදෙනවා.
+- Season tasks `S01E01`, `S01E02`, `S01E03` ලෙස sort කරලා FIFO queue එකට දානවා.
+- එක් episode එක download වෙන්න queue එකේ ඉදිරියට ආපු වෙලාවේ පමණක් short-lived final URL එක resolve කරනවා. ඒ නිසා කලින් resolve කරපු signed links පරණ වෙලා expire වීම අඩු වෙනවා.
+- Final URL resolver එක attempts 3ක් දක්වා retry කරනවා. Failed browser attempt එකකින් පස්සේ Chrome process/profile එක close කරලා අලුත් browser එකකින් නැවත උත්සාහ කරනවා.
+- HTTP 403/404/410, 408/429/5xx සහ network interruption වගේ download errors වලදී CineSubz final URL එක නැවත resolve කරලා download එක නැවත උත්සාහ කරනවා.
+- එක episode එක අවසානයේ download/upload failure වුණත් ඉතිරි episodes continue කරනවා.
+- Season media documents වල captions, quoted messages සහ per-episode status texts ඉවත් කළා.
+- වෙනත් JID එකකට යවන විට එම JID එකට media documents පමණක් යවනවා. Per-file error/progress messages යවන්නේ නැහැ. අවසාන Season summary එක request කළ chat එකට පමණක් යවනවා.
+- CineSubz links සඳහා `.cine <link>` command එක එකතු කළා.
 
-## 2. දැනට run වෙන bot එකේ folder එක හඳුනාගන්න
+## 1. VS Code / GitHub Update
 
-```bash
-pm2 show wa-bot
-pm2 show wa-bot-2
+ZIP එක extract කරලා project files ඔයා Clone කරපු GitHub repository folder එකට copy/replace කරන්න. `.git`, `.env`, `session/`, `node_modules/`, `temp/` folders overwrite කරන්න එපා.
+
+VS Code Terminal එකේ:
+
+```powershell
+npm install
+npm test
+
+git add -A
+git status
 ```
 
-Output එකේ `exec cwd` සහ `script path` බලන්න. මෙම project එකේ `index.js` file එක තියෙන folder එකට යන්න. PM2 process එකේ `exec cwd` එකත් ඒ folder එකම විය යුතුයි.
+`git status` එකේ `.env`, `session`, `node_modules` හෝ private credentials staged වෙලා නැති බව බලන්න. ඉන්පසු:
 
-## 3. Source backup එකක් ගෙන update කරන්න
+```powershell
+git commit -m "Improve CineSubz season retries and JID media delivery"
+git push origin main
+```
 
-පහත command block එකේ `BOT_DIR` සහ `PM2_NAME` values දෙක පමණක් ඔයාගේ `pm2 show` output එක අනුව වෙනස් කරන්න.
+## 2. VPS එකේ project backup එකක් ගන්න
+
+Ubuntu SSH session එකේ:
 
 ```bash
-BOT_DIR="$HOME/Oska-x-whatsApp-bot"
-PM2_NAME="wa-bot"
-ARCHIVE="$HOME/Oska-x-whatsApp-bot-clean-restart-v2.zip"
+cd ~/Oska-x-whatsApp-bot
 
-cd "$BOT_DIR"
-test -f index.js && test -f package.json || { echo "Wrong BOT_DIR: index.js/package.json not found"; exit 1; }
-test -f "$ARCHIVE" || { echo "ZIP not found: $ARCHIVE"; exit 1; }
+pm2 show wa-bot
+pm2 status
+```
 
-BACKUP="$HOME/whatsapp-bot-source-backup-$(date +%Y%m%d-%H%M%S)"
+`exec cwd` එක `~/Oska-x-whatsApp-bot` බව තහවුරු කරන්න. `wa-bot-2` process එකත් තිබේ නම් එහි `exec cwd` පරීක්ෂා කරන්න. එයත් මේ folder එක සහ එකම `session/` folder එක භාවිත කරනවා නම් duplicate process එකක් ලෙස ක්‍රියාත්මක නොකරන්න; update කිරීමට පෙර ඒ process එකත් stop කරන්න. Bot එක active download/upload එකක් කරන අතරතුර update කරන්න එපා.
+
+```bash
+BACKUP="$HOME/wabot-code-backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
-cp -a index.js config.js handlers lib test package.json package-lock.json readme.md "$BACKUP/"
-echo "Source backup: $BACKUP"
+cp -a index.js config.js handlers lib package.json package-lock.json README.md "$BACKUP/"
+echo "Backup created: $BACKUP"
+```
 
-unzip -o "$ARCHIVE" -d "$BOT_DIR"
-if [ ! -d node_modules ]; then npm ci; fi
+## 3. GitHub එකෙන් නව code එක Pull කරන්න
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+pm2 stop wa-bot
+
+git status --short
+```
+
+`package-lock.json` එකේ පමණක් VPS-local changes තිබුණොත්, backup කරලා tracked version එකට පමණක් ආපසු ගන්න:
+
+```bash
+cp package-lock.json "$HOME/package-lock-before-cinesubz-v4-$(date +%Y%m%d-%H%M%S).json"
+git restore package-lock.json
+```
+
+ඉන්පසු:
+
+```bash
+git pull --ff-only
+nnpm ci --omit=dev
 npm test
 ```
 
-`npm test` එකේ සියලු tests pass වුණොත් පමණක් ඊළඟ command එක run කරන්න. Dependencies නැත්නම් ඉහත command එකෙන් `npm ci` install වෙනවා:
+`npm test` අවසානයේ සියලු tests pass වුණොත් පමණක් restart කරන්න.
+
+## 4. Chrome සහ Cheerio check කරලා Bot restart කරන්න
 
 ```bash
-pm2 restart "$PM2_NAME" --update-env
-pm2 logs "$PM2_NAME" --lines 60
+npm ls cheerio --depth=0
+google-chrome-stable --version
+which google-chrome-stable
 ```
 
-## 4. Rollback අවශ්‍ය නම්
-
-Update එකෙන් පස්සේ bot එක start නොවුණොත්, ඉහත පෙන්වූ `BACKUP` path එක භාවිත කර source නැවත දමන්න:
+ඒවා හරි නම්:
 
 ```bash
-cp -a "$BACKUP"/. "$BOT_DIR"/
-pm2 restart "$PM2_NAME" --update-env
+pm2 restart wa-bot --update-env
+pm2 logs wa-bot --lines 80
 ```
 
-Rollback කරන වෙලාවේත් `BOT_DIR` සහ `PM2_NAME` කලින් තෝරාගත් ඒවාම විය යුතුයි.
+`CHROME_NO_SANDBOX=1` අවශ්‍ය VPS එකක bot එක එම environment variable සමඟ PM2 හරහා start කරලා තිබිය යුතුයි. දැනට process එක ඒ setting එක සමඟ run වෙනවා නම් එය වෙනස් කරන්න අවශ්‍ය නැහැ.
 
-## 5. WhatsApp command
+Restart එක සාර්ථකද බලන්න:
 
-Bot එක reconnect වුණාට පස්සේ owner WhatsApp account එකෙන් මෙය යවන්න:
+```bash
+pm2 status
+pm2 save
+```
+
+## 5. WhatsApp වලින් CineSubz භාවිතය
+
+CineSubz movie/TV link එක:
 
 ```text
-.restart
+.cine https://cinesubz.net/tvshows/show-name/
 ```
 
-මෙය පළමුව active download එක cancel කරනවා; WhatsApp upload එකක් යනවා නම් socket එක වසා upload එක නවත්වනවා; queue එකේ ඉතිරි සියලු jobs ඉවත් කරනවා; CineSubz quality/season selections සහ in-flight browser resolution නවත්වනවා; එම bot process එකට අයත් downloads සහ Baileys encrypted-upload temp files clear කරලා PM2 restart එකට exit වෙනවා. `session/` folder එක හෝ `.env` එක delete කරන්නේ නැති නිසා නැවත pair කරන්න අවශ්‍ය නැහැ. වෙනත් PM2 instance එකක jobs clear කරන්නේ නැහැ. වෙනත් users ලාට restart කරන්න බැහැ.
+Season menu එකේ `1` වගේ season choice එකක් යවන්න. Quality menu එකේ `2` වගේ quality choice එකක් යවන්න.
 
-## ලොකු files ගැන
+වෙනත් JID එකකට media යැවීමට quality number එකට පෙර phone number/JID එක දාන්න:
 
-Downloads RAM ප්‍රමාණයෙන් limit කරන්නේ නැහැ; disk එකට stream කරනවා. හැබැයි Baileys upload කරන විට downloaded file එකට අමතරව encrypted temporary copy එකක්ද disk එකේ තාවකාලිකව තබනවා. ඒ නිසා 1.2 GB file එකකට එකම filesystem එකේ ආසන්න වශයෙන් 2.7 GB free disk ඉඩක් අවශ්‍යයි (256 MB safety reserve ඇතුළුව). Swap memory එකෙන් disk ඉඩ වැඩි වෙන්නේ නැහැ.
+```text
+94771234567 2
+94771234567@s.whatsapp.net 2
+250298413097117@lid 2
+```
 
-මෙම update එකේ automated checks අතර 12 MB stream download test එක සහ per-instance temporary-folder cleanup test එක තියෙනවා. මෙහි container එකේ dependencies සම්පූර්ණයෙන් download නොවූ නිසා test suite එක run කරලා pass බව තහවුරු කළේ නැහැ. VPS එකේ live WhatsApp upload test එකක් ද මෙතැනින් සිදු කරලා නැහැ.
+මෙහි `2` යනු quality menu එකේ දෙවැනි quality එකයි. JID එකක් දාන්න පුළුවන් Ownerට පමණයි.
+
+JID එකට ලැබෙන්නේ episode files පමණයි. Files වල නම `S02E01 - ...`, `S02E02 - ...` ලෙස යනවා. Captions සහ per-episode error messages යවන්නේ නැහැ. Season එක අවසානයේ `Complete Season 2 delivered` හෝ missing/failed episodes සහිත summary එක request කළ මුල් chat එකට ලැබෙනවා.
+
+## 6. CineSubz final URL තවමත් timeout වුණොත්
+
+එක් episode එකක් retry attempts ඉවර වූ පසුත් resolve නොවුණොත් bot එක ඒ episode එක skip කරලා ඊළඟ එකට යනවා. අවසාන summary එකේ `Download links could not be resolved after retries` යටතේ episode number පෙන්වනවා.
+
+Logs බලන්න:
+
+```bash
+pm2 logs wa-bot --lines 150
+```
+
+CineSubz හෝ එහි file host එක anti-bot check වෙනස් කිරීම, Access Denied ලබාදීම, link එක ඉවත් කිරීම හෝ temporary outage එකක් ඇති කිරීම bot code එකෙන් 100% වළක්වන්න බැහැ. මෙම update එක transient failures වලට retry සහ recovery දෙනවා; source එක link එක ලබා නොදුන්නොත් එය complete ලෙස වැරදිව පෙන්වන්නේ නැහැ.
+
+## 7. Rollback අවශ්‍ය නම්
+
+Update එකෙන් පස්සේ bot එක start නොවුණොත්, Step 2 එකේ පෙන්වූ backup folder path එක භාවිත කරන්න:
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+cp -a "$BACKUP"/. .
+npm ci --omit=dev
+pm2 restart wa-bot --update-env
+```
+
+`session/` folder එක delete කරන්න එපා. එය WhatsApp pairing credentials තබාගන්නා folder එකයි.

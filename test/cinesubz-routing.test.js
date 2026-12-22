@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { __test } from '../handlers/cinesubzHandler.js';
+import { extractCineSubzUrl, aggregateSeasonQualities } from '../lib/cinesubz.js';
 
-const { parseSelectionReply, normalizeDeliveryJid, orderSeasonItems, seasonFileName, seasonEpisodeCaption } = __test;
+const { parseSelectionReply, normalizeDeliveryJid, orderSeasonItems, seasonFileName } = __test;
 
 test('plain CineSubz numeric reply keeps delivery in the current chat', () => {
     assert.deepEqual(parseSelectionReply('2'), { selection: 2, deliveryJid: null });
@@ -34,14 +35,32 @@ test('season filenames are prefixed with zero-padded season and episode numbers'
     assert.equal(seasonFileName('episode.mkv', 12, 3), 'S12E03 - episode.mkv');
 });
 
-test('first season file caption clearly labels a complete season and episode position', () => {
-    const caption = seasonEpisodeCaption({ title: 'The Show', season: 1 }, { episode: 1 }, 0, 10, true);
-    assert.match(caption, /Complete Season 1/);
-    assert.match(caption, /S01E01 \(1\/10\)/);
-});
-
 test('season episodes are sorted by ascending episode number before queueing', () => {
     const items = [{ episode: 10 }, { episode: 2 }, { episode: 1 }, { episode: 3 }];
     assert.deepEqual(orderSeasonItems(items).map((item) => item.episode), [1, 2, 3, 10]);
     assert.deepEqual(items.map((item) => item.episode), [10, 2, 1, 3], 'sorting does not mutate the source array');
+});
+
+
+test('explicit .cine command accepts a valid CineSubz link', () => {
+    const parsed = extractCineSubzUrl('.cine https://cinesubz.net/tvshows/avatar-the-last-airbender/');
+    assert.equal(parsed?.kind, 'tv');
+    assert.equal(parsed?.slug, 'avatar-the-last-airbender');
+});
+
+test('quality reply accepts a LID destination before the quality number', () => {
+    assert.deepEqual(parseSelectionReply('250298413097117@lid 2'), {
+        selection: 2,
+        deliveryJid: '250298413097117@lid'
+    });
+});
+
+test('season quality aggregation counts all episodes and marks unavailable ones', () => {
+    const qualities = aggregateSeasonQualities([
+        { season: 1, episode: 1, url: 'https://cinesubz.net/episodes/a-1x1/', options: [{ quality: '720p', label: '720p', url: 'https://example.com/1' }] },
+        { season: 1, episode: 3, url: 'https://cinesubz.net/episodes/a-1x3/', options: [{ quality: '720p', label: '720p', url: 'https://example.com/3' }] }
+    ], [1, 2, 3]);
+    assert.equal(qualities[0].coverage, 2);
+    assert.equal(qualities[0].totalEpisodes, 3);
+    assert.deepEqual(qualities[0].missingEpisodes, [2]);
 });

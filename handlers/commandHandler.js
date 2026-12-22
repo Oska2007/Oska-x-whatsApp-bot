@@ -115,9 +115,11 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
             `└ Forward a replied message without the "Forwarded" tag.\n\n` +
             `📌 *${config.prefix}jid*\n` +
             `└ View the current chat JID address.\n\n` +
-            `🎬 *CineSubz TV Season Downloads*\n` +
-            `└ Send a CineSubz TV link, choose a season and quality. Episodes are queued in S01E01, S01E02 order.\n` +
-            `└ Owner-only: reply with \`94771234567 1\` to route only the season files to that JID.\n\n` +
+            `🎬 *CineSubz Downloads*\n` +
+            `🔹 *${config.prefix}cine <CineSubz URL>*\n` +
+            `└ Open a movie, episode or TV-season quality menu.\n` +
+            `└ TV episodes download and send one by one in S01E01, S01E02 order. Files have no captions; one season summary arrives at the end.\n` +
+            `└ Owner-only JID delivery: put the destination before the quality number, e.g. \`94771234567 2\`. The JID receives files only.\n\n` +
             `🔒 *${config.prefix}restart* (owner only)\n` +
             `└ Restart the bot through PM2 without removing its WhatsApp session.\n\n` +
             `🖥️ *${config.prefix}sys*\n` +
