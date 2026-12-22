@@ -6,7 +6,7 @@ import {
     getTvSeasonInfo
 } from '../lib/cinesubz.js';
 import { resolveCineSubzFinalUrl } from '../lib/cinesubzResolver.js';
-import { getFileMetaData, formatBytes } from '../lib/utils.js';
+import { getFileMetaData, formatBytes, cleanFileName } from '../lib/utils.js';
 import { downloadQueue, processQueue, checkDownloadDiskCapacity, isShuttingDown } from '../lib/downloader.js';
 
 const SELECTION_TTL_MS = 10 * 60 * 1000;
@@ -28,6 +28,10 @@ function numberEmoji(number) {
 
 function padEpisode(number) {
     return String(number).padStart(2, '0');
+}
+
+export function orderSeasonItems(items) {
+    return [...(items || [])].sort((a, b) => Number(a.episode) - Number(b.episode));
 }
 
 function shortError(error) {
@@ -80,6 +84,71 @@ function parseSelection(text) {
     return null;
 }
 
+/**
+ * Normalize a phone number or supported WhatsApp JID for season delivery.
+ * We deliberately reject broadcast/newsletter JIDs and arbitrary domains.
+ */
+export function normalizeDeliveryJid(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return null;
+
+    if (/^\+?[1-9]\d{6,14}$/.test(raw)) {
+        return `${raw.replace(/\D/g, '')}@s.whatsapp.net`;
+    }
+
+    const phoneJid = raw.match(/^(\d{7,20})(?::\d+)?@(s\.whatsapp\.net|lid)$/i);
+    if (phoneJid) return `${phoneJid[1]}@${phoneJid[2].toLowerCase()}`;
+
+    const groupJid = raw.match(/^([\d-]{5,40})@g\.us$/i);
+    if (groupJid) return `${groupJid[1]}@g.us`;
+
+    return null;
+}
+
+/**
+ * Numeric selection syntax:
+ *   2                         -> deliver into the current chat
+ *   9477xxxxxxx 2             -> deliver media to that phone's WhatsApp JID
+ *   9477xxxxxxx@s.whatsapp.net 2 -> deliver media to the supplied JID
+ */
+export function parseSelectionReply(text) {
+    const parts = String(text || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 1) {
+        const selection = parseSelection(parts[0]);
+        return selection === null ? null : { selection, deliveryJid: null };
+    }
+    if (parts.length === 2) {
+        const deliveryJid = normalizeDeliveryJid(parts[0]);
+        const selection = parseSelection(parts[1]);
+        if (!deliveryJid || selection === null) return null;
+        return { selection, deliveryJid };
+    }
+    return null;
+}
+
+function seasonFileName(sourceName, season, episode) {
+    const prefix = `S${padEpisode(season)}E${padEpisode(episode)} - `;
+    const safeName = cleanFileName(sourceName || 'episode');
+    if (safeName.startsWith(prefix)) return safeName;
+
+    const extMatch = safeName.match(/(\.[a-z0-9]{2,8})$/i);
+    const extension = extMatch?.[1] || '';
+    const base = extension ? safeName.slice(0, -extension.length) : safeName;
+    const safeBase = cleanFileName(`${prefix}${base}`).slice(0, Math.max(1, 175 - extension.length));
+    return `${safeBase}${extension}`;
+}
+
+function seasonEpisodeCaption(state, item, index, total, isCompleteSeason) {
+    const heading = index === 0
+        ? (isCompleteSeason ? `✅ *Complete Season ${state.season}*` : `📦 *Season ${state.season} — ${total} files*`)
+        : `📀 *Season ${state.season}*`;
+    return [
+        `📺 *${state.title}*`,
+        heading,
+        `🎞 *Episode:* S${padEpisode(state.season)}E${padEpisode(item.episode)} (${index + 1}/${total})`
+    ].join('\n');
+}
+
 function formatQualityMenu(info) {
     const icon = info.kind === 'movie' ? '🎬' : '📺';
     const lines = [
@@ -103,6 +172,7 @@ function formatSeasonQualityMenu(info) {
         `📀 *Season ${info.season}* • ${info.totalEpisodes} episodes`,
         '',
         '*Select a quality for all episodes.* Reply with its number:',
+        '_Owner can prefix a phone number/JID to route only the files, e.g. 94771234567 1._',
         ''
     ];
 
@@ -122,6 +192,7 @@ function formatSeasonsMenu(show) {
         `📺 *${show.title}*`,
         '',
         '*Select a season.* Reply with its number:',
+        '_Owner can prefix a phone number/JID to route only the files, e.g. 94771234567 1._',
         ''
     ];
 
@@ -209,22 +280,30 @@ async function queueSingleChoice(sock, from, msg, state, choice) {
 
 async function queueSeasonChoice(sock, from, msg, state, choice) {
     if (isShuttingDown()) return;
-    const items = choice.items;
+
+    // Always enforce ascending episode order immediately before queueing. The
+    // parser also sorts show links, but this protects us from later changes.
+    const items = orderSeasonItems(choice.items);
     const missing = choice.missingEpisodes || [];
+    const destinationJid = state.deliveryJid || from;
 
     let intro = `⏳ *Preparing ${items.length} episode${items.length === 1 ? '' : 's'}...*\n\n📺 *${state.title}* — Season ${state.season}\n🎞 *Quality:* ${choice.label}`;
     if (missing.length > 0) {
         intro += `\n\n⚠️ *Not available on CineSubz:* ${episodeList(missing)}`;
     }
-    intro += '\n\n_Files are downloaded and sent here one by one._';
+    if (state.deliveryJid) {
+        intro += `\n\n📤 *Media destination:* ${state.deliveryJid}\n_Only episode files will be sent to that JID. Menus and status updates remain in this chat._`;
+    }
+    intro += '\n\n_Files will be downloaded and sent one by one in episode order._';
     await reply(sock, from, msg, intro);
 
     const queued = [];
     const failed = [];
 
-    for (let index = 0; index < items.length; index++) {
+    // Resolve and preflight every link before starting the queue. This keeps
+    // the season's episodes together and guarantees the queue insertion order.
+    for (const item of items) {
         if (isShuttingDown()) break;
-        const item = items[index];
 
         try {
             const finalUrl = await resolveCineSubzFinalUrl(item.url);
@@ -240,21 +319,13 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
                 );
             }
 
-            downloadQueue.push({
+            queued.push({
+                ...item,
                 url: finalUrl,
-                from,
-                msg,
-                fileName: metadata.fileName,
+                fileName: seasonFileName(metadata.fileName, state.season, item.episode),
                 fileSize: metadata.fileSize,
-                sizeInBytes: metadata.sizeInBytes,
-                status: 'pending'
+                sizeInBytes: metadata.sizeInBytes
             });
-
-            queued.push({ episode: item.episode, fileName: metadata.fileName, fileSize: metadata.fileSize });
-            console.log(
-                `[CineSubz] queued S${padEpisode(state.season)}E${padEpisode(item.episode)} "${metadata.fileName}" (${metadata.fileSize}) for ${from}`
-            );
-            processQueue(sock);
         } catch (error) {
             if (isShuttingDown()) break;
             console.error(
@@ -263,37 +334,72 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
             );
             failed.push({ episode: item.episode, error: shortError(error) });
         }
-
-        if (items.length > 5 && (index + 1) % 5 === 0 && index + 1 < items.length) {
-            await reply(
-                sock,
-                from,
-                msg,
-                `⏳ Prepared ${index + 1}/${items.length} episode links for *${state.title}* Season ${state.season}...`
-            );
-        }
     }
 
     if (isShuttingDown()) return;
 
     if (queued.length > 0) {
-        await react(sock, from, msg, '✅');
+        const isCompleteSeason = queued.length === state.totalEpisodes &&
+            missing.length === 0 && failed.length === 0;
+        const batch = {
+            title: state.title,
+            season: state.season,
+            quality: choice.label,
+            totalEpisodes: state.totalEpisodes,
+            queuedCount: queued.length,
+            succeeded: 0,
+            failed: 0,
+            remaining: queued.length,
+            from,
+            msg,
+            deliveryJid: destinationJid,
+            cancelled: false,
+            reported: false
+        };
+
+        queued.forEach((item, index) => {
+            const task = {
+                url: item.url,
+                from,
+                deliveryJid: destinationJid,
+                msg,
+                fileName: item.fileName,
+                fileSize: item.fileSize,
+                sizeInBytes: item.sizeInBytes,
+                caption: seasonEpisodeCaption(state, item, index, queued.length, isCompleteSeason),
+                preserveFileName: true,
+                batch,
+                status: 'pending'
+            };
+            downloadQueue.push(task);
+            console.log(
+                `[CineSubz] queued S${padEpisode(state.season)}E${padEpisode(item.episode)} ` +
+                `"${item.fileName}" (${item.fileSize}) for ${destinationJid}`
+            );
+        });
+
+        const position = downloadQueue.length - queued.length + 1;
         let summary = [
-            '✅ *Download queue updated*',
+            '✅ *Season download queue updated*',
             '',
             `📺 *${state.title}*`,
             `📀 Season ${state.season}`,
             `🎞 Quality: ${choice.label}`,
-            `📥 Queued: ${queued.length}/${state.totalEpisodes} episodes`
+            `📥 Queued: ${queued.length}/${state.totalEpisodes} episodes`,
+            `🔢 First queue position: ${position}`,
+            `📤 Destination: ${destinationJid}`,
+            '_Episodes will be sent in ascending order (E01, E02, E03...)._'
         ].join('\n');
 
         if (missing.length > 0) {
             summary += `\n\n⚠️ *Not available on CineSubz:* ${episodeList(missing)}`;
         }
-
+        await react(sock, from, msg, '✅');
         await reply(sock, from, msg, summary);
+        processQueue(sock);
     } else {
         await react(sock, from, msg, '❌');
+        await reply(sock, from, msg, '❌ No episode files could be prepared for this season.');
     }
 
     if (failed.length > 0) {
@@ -308,7 +414,6 @@ async function queueSeasonChoice(sock, from, msg, state, choice) {
         );
     }
 }
-
 async function handleLink(sock, msg, from, key, parsed) {
     if (isShuttingDown()) return;
     pendingSelections.delete(key);
@@ -386,7 +491,7 @@ async function handleLink(sock, msg, from, key, parsed) {
     }
 }
 
-async function handleSeasonSelection(sock, msg, from, key, state, index) {
+async function handleSeasonSelection(sock, msg, from, key, state, index, deliveryJid = null) {
     if (isShuttingDown()) return;
     const season = state.seasons[index];
     pendingSelections.delete(key);
@@ -407,7 +512,8 @@ async function handleSeasonSelection(sock, msg, from, key, state, index) {
             title: info.title,
             season: info.season,
             totalEpisodes: info.totalEpisodes,
-            choices: info.qualities
+            choices: info.qualities,
+            deliveryJid: deliveryJid || state.deliveryJid || null
         });
         await reply(sock, from, msg, formatSeasonQualityMenu(info));
     } catch (error) {
@@ -427,7 +533,7 @@ async function handleSeasonSelection(sock, msg, from, key, state, index) {
  * Handle a bare CineSubz URL or a numeric quality/season reply.
  * Returns true when the message belonged to this flow.
  */
-export async function handleCineSubzMessage(sock, msg, from, textMessage, key) {
+export async function handleCineSubzMessage(sock, msg, from, textMessage, key, { isOwner = false } = {}) {
     if (isShuttingDown()) return true;
     const conversationKey = key || getCinesubzConversationKey(from, msg);
     const parsed = extractCineSubzUrl(textMessage);
@@ -440,8 +546,20 @@ export async function handleCineSubzMessage(sock, msg, from, textMessage, key) {
     const state = peek(conversationKey);
     if (!state) return false;
 
-    const selection = parseSelection(textMessage);
-    if (selection === null) return false;
+    const parsedReply = parseSelectionReply(textMessage);
+    if (!parsedReply) return false;
+
+    if (parsedReply.deliveryJid && !isOwner) {
+        await reply(sock, from, msg, '⛔ Only the bot owner can send season files to another WhatsApp JID.');
+        return true;
+    }
+    if (parsedReply.deliveryJid && state.kind === 'quality' && state.source !== 'tv') {
+        await reply(sock, from, msg, 'ℹ️ JID delivery is currently supported for TV season downloads only.');
+        return true;
+    }
+
+    const selection = parsedReply.selection;
+    const deliveryJid = parsedReply.deliveryJid || state.deliveryJid || null;
 
     if (selection === 0) {
         pendingSelections.delete(conversationKey);
@@ -462,19 +580,20 @@ export async function handleCineSubzMessage(sock, msg, from, textMessage, key) {
     }
 
     if (state.kind === 'season') {
-        await handleSeasonSelection(sock, msg, from, conversationKey, state, selection - 1);
+        await handleSeasonSelection(sock, msg, from, conversationKey, state, selection - 1, deliveryJid);
         return true;
     }
 
     const choice = state.choices[selection - 1];
     pendingSelections.delete(conversationKey);
+    const selectedState = { ...state, deliveryJid };
     await react(sock, from, msg, '⏳');
 
     try {
         if (state.source === 'tv') {
-            await queueSeasonChoice(sock, from, msg, state, choice);
+            await queueSeasonChoice(sock, from, msg, selectedState, choice);
         } else {
-            await queueSingleChoice(sock, from, msg, state, choice);
+            await queueSingleChoice(sock, from, msg, selectedState, choice);
         }
     } catch (error) {
         if (isShuttingDown()) return true;
@@ -496,6 +615,11 @@ export function clearCineSubzState() {
 export const __test = {
     pendingSelections,
     parseSelection,
+    parseSelectionReply,
+    normalizeDeliveryJid,
+    orderSeasonItems,
+    seasonFileName,
+    seasonEpisodeCaption,
     formatQualityMenu,
     formatSeasonQualityMenu,
     formatSeasonsMenu

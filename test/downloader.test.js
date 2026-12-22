@@ -71,3 +71,73 @@ test('download queue streams a file to disk and passes a file path to WhatsApp',
         downloadQueue.length = 0;
     }
 });
+
+test('season episode media can be routed to a destination JID with an identifying caption', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-route-source-${process.pid}.bin`);
+    const sourceSize = 256 * 1024;
+    await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 7));
+
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(sourceSize),
+            'Content-Disposition': 'attachment; filename="episode.bin"'
+        });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const sent = [];
+    const fakeSocket = {
+        async sendMessage(jid, content, options) {
+            sent.push({ jid, content, options });
+            if (content?.document?.url) {
+                const stats = await fs.promises.stat(content.document.url);
+                assert.equal(stats.size, sourceSize);
+            }
+        }
+    };
+
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/S01E01`,
+            from: 'owner@s.whatsapp.net',
+            deliveryJid: '94771234567@s.whatsapp.net',
+            msg: { key: { id: 'season-route-test' } },
+            fileName: 'S01E01 - The Show.mkv',
+            preserveFileName: true,
+            caption: '📺 The Show — ✅ Complete Season 1 — S01E01 (1/1)',
+            batch: {
+                title: 'The Show',
+                season: 1,
+                quality: '720p',
+                totalEpisodes: 1,
+                queuedCount: 1,
+                succeeded: 0,
+                failed: 0,
+                remaining: 1,
+                from: 'owner@s.whatsapp.net',
+                msg: { key: { id: 'season-route-test' } },
+                deliveryJid: '94771234567@s.whatsapp.net',
+                cancelled: false,
+                reported: false
+            },
+            fileSize: '256 KB',
+            sizeInBytes: sourceSize,
+            status: 'pending'
+        });
+
+        await processQueue(fakeSocket);
+        const media = sent.find((entry) => entry.content?.document?.url);
+        assert.ok(media);
+        assert.equal(media.jid, '94771234567@s.whatsapp.net');
+        assert.match(media.content.caption, /Complete Season 1/);
+        assert.equal(media.options, undefined, 'a message from the source chat must not be quoted in the destination chat');
+        assert.ok(sent.some((entry) => entry.jid === 'owner@s.whatsapp.net' && /Complete Season delivered|Season delivery finished/.test(entry.content?.text || '')));
+        assert.equal(downloadQueue.length, 0);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});

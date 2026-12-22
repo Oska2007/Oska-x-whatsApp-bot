@@ -389,7 +389,7 @@ async function connectToWhatsApp() {
                 // commands keep their existing "." prefix.
                 if (!textMessage.startsWith(config.prefix)) {
                     const conversationKey = getCinesubzConversationKey(from, msg);
-                    await handleCineSubzMessage(sock, msg, from, textMessage, conversationKey);
+                    await handleCineSubzMessage(sock, msg, from, textMessage, conversationKey, { isOwner: Boolean(isOwner || msg.key.fromMe) });
                     return;
                 }
 

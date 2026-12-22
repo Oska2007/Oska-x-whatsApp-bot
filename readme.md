@@ -1,301 +1,335 @@
-<div align="center">
+# Oska x WhatsApp Bot
 
-# 🤖 Baileys Assistant Bot
+A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
 
-**A lightweight, disk-aware WhatsApp bot built with [Baileys](https://github.com/WhiskeySockets/Baileys)**
+## Main features
 
-![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)
-![Baileys](https://img.shields.io/badge/Baileys-7.0.0-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)
+- Downloads files as a stream to disk instead of loading the whole file into RAM.
+- Checks free disk space before and during downloads. It also accounts for Baileys' temporary encrypted upload copy.
+- Processes one download/upload job at a time.
+- Keeps each PM2 instance's download and Baileys temporary files in separate folders.
+- CineSubz movie, individual episode and TV-series season quality menus.
+- TV-season episodes are queued in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
+- Season episode filenames are prefixed with their season/episode number and each document carries an identifying caption.
+- The bot owner can route only the season's media files to another WhatsApp phone number/JID. The menus, progress and completion message stay in the chat that made the request.
+- `.restart` cancels the current job, clears the remaining queue and this bot instance's temporary files, then lets PM2 restart the process. The WhatsApp session is kept.
 
-_📥 Streamed downloads • ⚡ Priority queue • 💽 Disk-space protection • 🔐 Auto owner detection_
+## 1. VPS requirements
 
-</div>
+This guide is for a fresh Ubuntu 22.04/24.04 x86-64 or ARM64 VPS.
 
----
+Recommended minimum for normal use:
 
-## 📖 Table of Contents
+- 2 vCPU
+- 2 GB RAM (more RAM is helpful when Chrome resolves CineSubz links)
+- At least 10 GB free disk space for setup and temporary downloads
+- A WhatsApp account to link to the bot
+- A domain is not required; the bot runs as a background process
 
-- [✨ Features](#-features)
-- [🚀 Quick Start](#-quick-start)
-- [⚙️ Configuration](#️-configuration)
-- [📱 Deployment](#-deployment)
-- [🎮 Commands](#-commands)
-- [🧠 How It Works](#-how-it-works)
-- [📁 Project Structure](#-project-structure)
-- [🔧 Troubleshooting](#-troubleshooting)
+Large media files need disk space, not matching free RAM. While sending a file, the original download and Baileys' encrypted upload temporary copy can coexist. Keep roughly two times the largest file size plus the configured safety reserve free. The default reserve is 256 MB. For a 1.2 GB file, plan for about 2.7 GB free on the relevant filesystem.
 
----
+## 2. Connect to Ubuntu and install system packages
 
-## ✨ Features
-
-|                        |                                                           |
-| ---------------------- | --------------------------------------------------------- |
-| 📥 **Smart Downloads** | Streamed downloads with disk-space checks                  |
-| ⚡ **Priority Queue**  | Reorder or fast-track downloads anytime                   |
-| 🔐 **Flexible Auth**   | Interactive prompt, owner-only, or whitelist              |
-| 🎯 **LID Resolution**  | Works with phone numbers **or** LIDs                      |
-| ☁️ **Cloud-Ready**     | Environment variable support for Railway / Koyeb / Render |
-| 🖥️ **System Info**     | OS, RAM, swap, disk, CPU, and uptime at a glance          |
-
----
-
-## 🚀 Quick Start
-
-**Prerequisites:** Node.js v20+ and an active WhatsApp account.
+Connect to your VPS over SSH as the normal Ubuntu user (for example `ubuntu`). Do not run the bot itself with `sudo`.
 
 ```bash
+sudo apt update
+sudo apt install -y ca-certificates curl git unzip wget xz-utils
+```
+
+## 3. Install Node.js and npm
+
+Use a supported Node.js LTS release. Baileys requires Node.js 20 or later. Node.js 24 LTS is a suitable choice for this project.
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+
+node --version
+npm --version
+```
+
+Make sure `node --version` reports `v24.x` or another supported LTS version at least `v20`.
+
+## 4. Install Google Chrome for CineSubz
+
+CineSubz link resolution opens a headless Chrome/Chromium browser. Installing the Node packages alone does not install the browser.
+
+The following chooses the official Google Chrome Debian package for the VPS architecture:
+
+```bash
+ARCH="$(dpkg --print-architecture)"
+case "$ARCH" in
+  amd64|arm64) ;;
+  *) echo "Unsupported Chrome architecture: $ARCH"; exit 1 ;;
+esac
+
+wget -O /tmp/google-chrome-stable.deb \
+  "https://dl.google.com/linux/direct/google-chrome-stable_current_${ARCH}.deb"
+sudo apt install -y /tmp/google-chrome-stable.deb
+rm -f /tmp/google-chrome-stable.deb
+
+google-chrome-stable --version
+```
+
+The resolver detects `/usr/bin/google-chrome-stable` automatically. On a VPS where Chrome requires no-sandbox mode, start PM2 with `CHROME_NO_SANDBOX=1` as shown below. Do not run Chrome or the bot as root.
+
+## 5. Clone this repository
+
+```bash
+cd ~
 git clone https://github.com/Oska2007/Oska-x-whatsApp-bot.git
-cd baileys-assistant-bot
-npm install
-npm start
+cd ~/Oska-x-whatsApp-bot
 ```
 
-### 🎬 First Run
+If the folder already exists, do not clone over it. Enter the existing project folder and use `git pull --ff-only` after dealing with any local Git changes.
 
-The bot prompts you on startup:
+## 6. Install project dependencies
 
-```text
-───────────────────────────────────────────────────────
-🤖  Bot Startup Setup
-───────────────────────────────────────────────────────
-
-  1) 🔑 Pairing Code
-  2) 📷 QR Code
-
-  Choose [1/2]: _
-```
-
-**Steps:**
-
-1. Choose `1` (pairing) or `2` (QR)
-2. _(Pairing only)_ Enter your WhatsApp number — **digits only**, e.g. `94768830907`
-3. Enter allowed users separated by commas — **or press Enter for owner-only** 🔒
-4. Enter the pairing code in WhatsApp → **Linked Devices**
-
-**✅ Done!** Your bot is now live.
-
----
-
-## ⚙️ Configuration
-
-Pick **one** of three methods (priority order):
-
-### 🥇 1. Environment Variables _(recommended for cloud)_
-
-Set in **Railway / Koyeb / Render → Variables** tab:
-
-| Variable           | Example                   |
-| ------------------ | ------------------------- |
-| `USE_PAIRING_CODE` | `true`                    |
-| `PAIRING_NUMBER`   | `94711111111`             |
-| `ALLOWED_USERS`    | `94711111111,94722222222` |
-
-### 🥈 2. `config.js` _(recommended for VPS)_
-
-```js
-export default {
-  prefix: ".",
-  botName: "Baileys Assistant Bot",
-
-  usePairingCode: true, // true = Pairing | false = QR
-  pairingNumber: "94111111111", // digits only
-
-  allowedUsers: ["94711111111", "94722222222"],
-  // [] = owner only 🔒
-};
-```
-
-### 🥉 3. Interactive Prompt _(local only)_
-
-Do nothing — the bot asks on startup.
-
-> 📊 **Priority:** Env Vars → `config.js` → Prompt
-
----
-
-## 📱 Deployment
-
-### 🚂 Railway
-
-1. Push your code to GitHub
-2. **New Project** → **Deploy from GitHub repo**
-3. **Variables** tab → add:
-   ```
-   USE_PAIRING_CODE=true
-   PAIRING_NUMBER=94711111111
-   ALLOWED_USERS=94711111111,94722222222
-   ```
-4. **Deployments → View Logs** → copy the pairing code
-5. Enter it in WhatsApp → **Linked Devices**
-
-> ⚠️ Railway has no interactive terminal — environment variables are required.
-
-### 🎨 Koyeb / Render / Heroku
-
-Same approach: push to GitHub, add env vars, deploy, check logs for the pairing code.
-
-### 🖥️ VPS / Raspberry Pi
+Run this from the directory containing `package.json` and `package-lock.json`:
 
 ```bash
-npm install -g pm2
-npm start
+cd ~/Oska-x-whatsApp-bot
+npm ci --omit=dev
 ```
 
----
-
-## 🎮 Commands
-
-> All commands use the prefix `.` (configurable)
-
-### 📥 Download
-
-| Command            | Description                          |
-| ------------------ | ------------------------------------ |
-| **`.dl <link>`**   | Download a file from a direct link   |
-| **`.qf <number>`** | Move a queue item to the top         |
-| **`.qf <link>`**   | Add an urgent link next in line      |
-| **`.du`**          | Check active download progress       |
-| **`.q`**           | View the full download queue         |
-| **`.dq`**          | Cancel active download + clear queue |
-
-### ⚙️ Utility
-
-| Command          | Description                           |
-| ---------------- | ------------------------------------- |
-| **`.menu`**      | Show command menu                     |
-| **`.fw <jids>`** | Forward a replied message without tag |
-| **`.jid`**       | Show current chat JID                 |
-| **`.restart`**   | Cancel all jobs, clear this bot's temp files, and restart through PM2 (owner only; session is kept) |
-| **`.sys`**       | Show OS, RAM, CPU, uptime             |
-
-### 💡 Examples
+Check the important CineSubz dependency and browser:
 
 ```bash
-# Download a file
-.dl https://example.com/file.pdf
-
-# Add an urgent link (jumps queue)
-.qf https://example.com/urgent.zip
-
-# Move queue item #4 to the top
-.qf 4
-
-# Check progress
-.du
-
-# View queue
-.q
-
-# Cancel everything
-.dq
-
-# Forward to 2 recipients
-.fw 94711111111 94722222222
-
-# System info
-.sys
+npm ls cheerio --depth=0
+google-chrome-stable --version
 ```
+
+`cheerio` is required to read CineSubz movie, show and episode pages. Chrome is required to resolve the final download URL. If either is missing, the CineSubz feature will fail before downloading.
+
+### Baileys dependency security note
+
+This project snapshot retains the original `package-lock.json`, which pins `@whiskeysockets/baileys` to `7.0.0`. The Baileys maintainers now advise using `7.2.2` or later because older releases have reported security issues. Before using this snapshot for a production bot, update the dependency in your local project, test it, and commit both package files:
+
+```bash
+npm install --save-exact @whiskeysockets/baileys@7.2.4
+npm test
+git add package.json package-lock.json
+git commit -m "Update Baileys to a supported security release"
+git push origin main
+```
+
+The feature tests in this delivered update were run with the project's existing locked dependencies, not with Baileys `7.2.4`. Back up the private `session/` folder before changing the WhatsApp library version.
+
+## 7. First-time WhatsApp pairing
+
+The first run asks whether to link by pairing code or QR code, then asks for the owner/allowed user numbers.
+
+Start it once in the foreground so you can answer the prompts:
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+CHROME_NO_SANDBOX=1 npm start
+```
+
+At the prompt:
+
+1. Choose `1` for a pairing code or `2` for a QR code.
+2. For pairing code, enter the WhatsApp phone number with country code, digits only (example: `94771234567`).
+3. Enter allowed user phone numbers separated by commas/spaces. Press Enter to make it owner-only.
+4. On the phone, open WhatsApp → **Linked devices** and complete pairing.
+5. Wait until the terminal confirms that WhatsApp is connected.
+
+The bot saves its login credentials and startup settings in `session/`. Once it is connected, press `Ctrl+C` to stop the foreground process. This does not delete the saved session.
+
+**Keep `session/` private and backed up. Never upload it to GitHub or share it.** The `.gitignore` excludes it, along with `node_modules/`, `temp/` and environment files.
+
+## 8. Run in the background with PM2
+
+Install PM2 globally, then start the bot as the normal Ubuntu user:
+
+```bash
+sudo npm install -g pm2
+cd ~/Oska-x-whatsApp-bot
+CHROME_NO_SANDBOX=1 pm2 start index.js --name wa-bot --time
+pm2 status
+pm2 logs wa-bot --lines 50
+```
+
+After confirming that the bot is online, save PM2's process list and enable startup after VPS reboot:
+
+```bash
+pm2 save
+pm2 startup
+```
+
+`pm2 startup` prints one `sudo ... pm2 startup ...` command. Copy and run the exact command printed by your VPS, then run:
+
+```bash
+pm2 save
+```
+
+Useful PM2 commands:
+
+```bash
+pm2 status
+pm2 logs wa-bot --lines 100
+pm2 restart wa-bot --update-env
+pm2 stop wa-bot
+pm2 start wa-bot
+```
+
+Do not start two PM2 processes against the same `session/` folder. If you need a second independent bot, use a separate project copy and a separate session directory.
+
+## 9. CineSubz: movie and TV-season flow
+
+Send a CineSubz movie, TV show or individual episode page link to the bot. For a TV show:
+
+1. The bot reads the available seasons and asks you to choose one.
+2. It reads each episode page and displays available qualities for the selected season.
+3. When you choose a quality, the bot prepares the episode links, orders them by episode number and adds the files to the queue in that order.
+4. The queue downloads and uploads one file at a time. Filenames are prefixed with `S01E01`, `S01E02`, etc. Captions identify the show, season and episode.
+5. At the end, the bot reports how many files uploaded successfully and whether any episode was unavailable or failed.
+
+A selected quality may not exist for every episode. The quality menu shows the available count and missing episode numbers. Missing episodes are not silently treated as downloaded.
+
+### Send the season's files to another JID (owner only)
+
+The owner can put the destination phone number or JID **before** the menu number. The actual media documents go to that destination; quality menus, progress updates and the final status stay in the original chat.
+
+Examples:
+
+- At the season menu: `94771234567 1` means choose Season 1 and send its files to `94771234567@s.whatsapp.net`.
+- At the quality menu: `94771234567 2` means choose quality 2 and route the season files to that number.
+- If a destination was selected at the season menu, the next quality reply can simply be `2`.
+- A full JID can also be used, for example: `94771234567@s.whatsapp.net 2`.
+
+Only the bot owner may set a destination JID. The first file's caption identifies the season (for a full set it says `Complete Season 1`); every file is named and captioned with its episode number. WhatsApp does not create a real folder for separate media messages, so the bot keeps the episodes together in the chat and labels them clearly.
+
+## 10. WhatsApp commands
+
+All commands use the `.` prefix by default.
+
+| Command | Description |
+|---|---|
+| `.menu` | Show command list |
+| `.dl <direct-url>` | Add a direct file URL to the queue |
+| `.qf <queue-number>` | Move a queued item toward the front |
+| `.qf <direct-url>` | Add a direct URL as the next priority item |
+| `.du` | Show active download/upload progress |
+| `.q` | Show the queue |
+| `.dq` | Cancel the active download and clear the queue |
+| `.jid` | Show the current chat JID |
+| `.fw <JID/phone>` | Forward a replied message without the forwarded tag |
+| `.sys` | Show OS, RAM, swap and disk information |
+| `.restart` | Owner-only clean restart; cancels this instance's jobs and keeps WhatsApp login |
+
+## 11. Update the bot from GitHub
+
+Run from the project folder. The bot should not be actively downloading/uploading files while updating.
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+pm2 stop wa-bot
+git status
+```
+
+If `git status` shows local code changes, back them up or commit/stash them before pulling. Do not use `git reset --hard` unless you intentionally want to discard local changes.
+
+```bash
+git pull --ff-only
+npm ci --omit=dev
+npm test
+pm2 restart wa-bot --update-env
+pm2 logs wa-bot --lines 60
+```
+
+If the lock file has local modifications and blocks the pull, back it up first, then restore only that generated lock file to the tracked version before pulling:
+
+```bash
+cp package-lock.json "$HOME/package-lock-backup-$(date +%Y%m%d-%H%M%S).json"
+git restore package-lock.json
+git pull --ff-only
+```
+
+Only use `git restore package-lock.json` if you are happy to discard the VPS-only lock-file change after backing it up. If there are source-code changes, handle those separately.
+
+## 12. Disk space and large files
+
+The bot streams the source file to disk, so it does not need enough free RAM to hold the whole file. Swap does not increase disk capacity.
+
+The original download file and Baileys' encrypted upload copy may coexist until the WhatsApp upload completes. Check free space with:
+
+```bash
+df -h /
+df -h ~/Oska-x-whatsApp-bot/temp
+free -h
+```
+
+The default safety reserve is 256 MB. Keep enough free disk space for both file copies plus that reserve. Do not lower the reserve just to force a file through; increase VPS storage or remove unrelated files safely.
+
+## 13. Troubleshooting
+
+### `Cannot find package 'cheerio'`
+
+Run from the project directory:
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+npm ci --omit=dev
+npm ls cheerio --depth=0
+pm2 restart wa-bot --update-env
+```
+
+### `Chrome/Chromium was not found`
+
+```bash
+google-chrome-stable --version
+which google-chrome-stable
+```
+
+If Chrome is installed in a different path, set `CHROME_PATH` in the PM2 environment to the full executable path. If it needs no-sandbox mode, start it with `CHROME_NO_SANDBOX=1`.
+
+### CineSubz access denied / download page timeout
+
+The site can change its page structure or refuse automated browser requests. Check the current log first:
+
+```bash
+pm2 logs wa-bot --lines 100
+```
+
+A working Chrome install does not guarantee the source website will always return a valid link.
+
+### Bot is offline after a reboot
+
+```bash
+pm2 status
+pm2 resurrect
+pm2 save
+```
+
+If it still does not start, inspect `pm2 logs wa-bot --lines 100` and verify that the PM2 startup service was installed for the same Linux user that owns this project.
+
+### WhatsApp session issue
+
+Do not delete `session/` as a routine troubleshooting step. Removing it forces a new device pairing. Back up the folder before attempting to repair a session.
 
 ---
 
-## 🧠 How It Works
-
-### 🔐 Authorization
+## Project structure
 
 ```text
-New message
-    │
-    ├─ Owner?             → ✅ Allow
-    ├─ allowedUsers []?   → 🔒 Owner only
-    ├─ In allowed list?   → ✅ Allow
-    └─ Otherwise          → ❌ Ignore
-```
-
-### 🎯 LID → Phone Resolution
-
-Modern WhatsApp uses **LIDs** (`102404955582676@lid`) instead of raw phone numbers. The bot resolves them via a 4-step fallback chain:
-
-1. **Cache** — instant after first lookup
-2. **`signalRepository.lidMapping.getPNForLID()`** — official Baileys API
-3. **Contacts sync** — background population
-4. **Manual `config.lidMapping`** — emergency fallback
-
-### 💾 Streamed Large-File Downloads
-
-Downloads are streamed from the source URL to a temporary file. The bot does not load the complete file into RAM and does not reject a file just because its size is larger than currently free RAM or swap. Only one download/upload job runs at a time.
-
-Before downloading, the bot checks free disk space on both the download folder and the OS temporary folder. Baileys 7 creates an encrypted temporary copy while the original downloaded file is still present, so when both folders are on the same filesystem the bot needs space for approximately **two copies of the file plus a safety reserve**. The default reserve is 256 MB. It checks disk space again while downloading and immediately before WhatsApp upload.
-
-Optional environment settings:
-
-```env
-MIN_FREE_DISK_MB=256
-DOWNLOAD_DISK_CHECK_MB=32
-DOWNLOAD_TIMEOUT_MS=0
-```
-
-`MIN_FREE_DISK_MB` controls the free-space reserve (minimum accepted value: 64 MB). `DOWNLOAD_DISK_CHECK_MB` controls how often free disk space is rechecked while streaming. `DOWNLOAD_TIMEOUT_MS=0` means no fixed Axios download timeout. Use a larger disk rather than reducing the safety reserve for very large files.
-
-The `.sys` command reports physical RAM, swap, and free disk separately. Swap does not increase filesystem capacity; the downloaded file and Baileys encrypted upload copy must fit on disk. Each PM2 bot instance now has its own isolated download and Baileys temp folders. A WhatsApp `.restart` command cancels that instance's active download/upload, drops every queued job, stops in-flight CineSubz preparation, clears its own temporary job files, and then exits so PM2 can start it again. Other PM2 bot instances' temp folders and the `session/` login data are not deleted. Startup also clears leftover temp files belonging to that same PM2 instance.
-
----
-
-## 📁 Project Structure
-
-```text
-baileys-assistant-bot/
-├── index.js                  # Main entry + WhatsApp socket
-├── config.js                 # Static configuration
+Oska-x-whatsApp-bot/
+├── index.js
+├── config.js
 ├── package.json
-├── lib/
-│   ├── startup.js            # Interactive setup prompt
-│   ├── utils.js              # Disk, swap, formatting, OS helpers
-│   └── downloader.js         # Queue processor
+├── package-lock.json
+├── README.md
 ├── handlers/
-│   └── commandHandler.js     # Command dispatcher
-├── session/                  # (auto) WhatsApp auth state
-└── temp/                     # (auto) Temporary downloads
+│   ├── commandHandler.js
+│   └── cinesubzHandler.js
+├── lib/
+│   ├── cinesubz.js
+│   ├── cinesubzResolver.js
+│   ├── downloader.js
+│   ├── startup.js
+│   └── utils.js
+├── test/
+├── session/       # created on first link; private WhatsApp credentials
+└── temp/          # created automatically; temporary jobs only
 ```
-
----
-
-## 🔧 Troubleshooting
-
-**❌ Bot reconnecting (status 401)**
-Delete `session/` and re-pair:
-
-```bash
-rm -rf session && npm start
-```
-
-**❌ Pairing code never appears**
-Use Node.js 20 or newer and enter the phone number with its country code (digits only). The code is requested when Baileys reports `connection: "connecting"`, not after a fixed timer. Check the terminal for the full pairing error.
-
-**❌ Pairing was interrupted and it will not ask again**
-An unfinished pairing attempt may leave `session/creds.json` behind. This version checks `creds.json` for `registered: true` instead of assuming that every existing credentials file is a completed session. It also reuses the saved pairing setup. To start completely fresh, stop the bot and run `rm -rf session`, then start it again.
-
-**❌ Railway deploy hangs**
-No TTY. Use environment variables instead of the interactive prompt.
-
-**❌ Allowed users can't trigger commands**
-Wait 2–3 minutes for contacts sync. The **owner always works**; only whitelist users are affected by LID delay.
-
-**❌ Command not working**
-Check the [Commands](#-commands) section for the correct command names. The `.restart` command is owner-only and requires PM2 supervision; it cancels all jobs for this bot instance, removes its isolated temporary job files, then exits so PM2 starts it again. The `session/` login data is preserved.
-
-**❌ Large files are rejected**
-Check `df -h` on the VPS. The download and WhatsApp upload temporarily need two file copies on the same filesystem, plus the configured disk reserve. Increase disk space before reducing `MIN_FREE_DISK_MB`.
-
-**❌ EMFILE: too many open files**
-File handle leak from aborted downloads. Ensure `downloader.js` calls `writer.destroy()` in the abort / error / `finally` paths.
-
-**❌ Disk full after deleting a file (Linux)**
-Open file handle keeps space reserved. Restart the bot, then update `downloader.js`.
-
----
-
-<div align="center">
-
-**⭐ If this project helped you, consider giving it a star!**
-
-</div>
