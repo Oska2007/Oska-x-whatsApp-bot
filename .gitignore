@@ -6,3 +6,4 @@ temp/
 !.env.example
 *.log
 .oska-whatsapp-restart.lock
+.test-tmp/

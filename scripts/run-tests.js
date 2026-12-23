@@ -24,13 +24,19 @@ if (testFiles.length === 0) {
 // private temporary root so `npm test` can never touch a running PM2 bot's
 // instance-pm2-* folders, even when pm_id is present in the shell environment.
 const isolatedTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'oska-whatsapp-bot-tests-'));
-const childEnv = { ...process.env, TEMP_DIR: isolatedTempRoot };
+const testFixtureTempDir = path.join(isolatedTempRoot, 'fixtures');
+fs.mkdirSync(testFixtureTempDir, { recursive: true });
+const childEnv = {
+    ...process.env,
+    TEMP_DIR: isolatedTempRoot,
+    TEST_FIXTURE_TMPDIR: testFixtureTempDir
+};
 delete childEnv.pm_id;
 
 let exitCode = 1;
 try {
     console.log(`[Tests] Running ${testFiles.length} test file(s) from test/`);
-    console.log('[Tests] Runtime temp data is isolated from the bot and will be removed afterward.');
+    console.log('[Tests] Bot runtime temp and reusable test fixtures are isolated; both are removed afterward.');
 
     const result = spawnSync(process.execPath, ['--test', ...testFiles], {
         cwd: projectRoot,

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { cleanupStaleInstanceDirectories, clearDirectoryContents } from '../lib/temp.js';
+import { TEST_FIXTURE_TMPDIR } from './helpers/temp.js';
 
 async function makeTempRoot() {
-    return fs.promises.mkdtemp(path.join(os.tmpdir(), 'oska-temp-cleanup-test-'));
+    return fs.promises.mkdtemp(path.join(TEST_FIXTURE_TMPDIR, 'oska-temp-cleanup-test-'));
 }
 
 test('stale-temp cleanup removes dead process folders but preserves live and active folders', async () => {

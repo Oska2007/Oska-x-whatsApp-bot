@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
@@ -11,6 +10,7 @@ import {
     parseContentDisposition
 } from '../lib/utils.js';
 import { checkDownloadDiskCapacity } from '../lib/downloader.js';
+import { TEST_FIXTURE_TMPDIR } from './helpers/temp.js';
 
 test('filename cleanup removes path separators and unsafe control characters', () => {
     assert.equal(cleanFileName('../some\\movie.mp4'), '.._some_movie.mp4');
@@ -30,7 +30,7 @@ test('formatBytes returns readable byte values', () => {
 });
 
 test('disk and swap information are returned separately from RAM', async () => {
-    const tempDir = path.join(os.tmpdir(), `wa-bot-space-test-${process.pid}`);
+    const tempDir = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-space-test-${process.pid}`);
     await fs.promises.mkdir(tempDir, { recursive: true });
     try {
         const disk = await getDiskSpaceInfo(tempDir);

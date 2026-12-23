@@ -11,6 +11,13 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 - Separates `chrome-tmp/` from `baileys-tmp/`; the current upload's cleanup can no longer delete a Chrome profile used by the concurrent next-episode resolver.
 - Use `SEASON_PREFETCH=0` to disable next-episode prefetching. Default: enabled for consecutive tasks in the same season batch.
 
+
+## v7.4.2 test temp isolation fix
+
+- Fixes the `queue snapshot always exposes the active resolver and waiting jobs` regression test. The test previously stored its reusable HTTP source file in `os.tmpdir()`, but the bot deliberately redirects `TMPDIR` to `baileys-tmp/`; normal upload cleanup could therefore delete the fixture while the test server was still serving it.
+- The test runner now creates a separate `TEST_FIXTURE_TMPDIR` outside every bot instance's `baileys-tmp/` directory. Test fixture files are kept separate from production upload scratch files and the runner removes the isolated test root at the end.
+- Applies the fixture path to downloader, storage and temp-cleanup tests so future cleanup tests cannot accidentally use the production Baileys scratch folder. No WhatsApp runtime, Baileys version, session or download behavior is changed.
+
 ## v7.3 storage cleanup update
 
 - Keeps every bot PM2 instance's downloads, Baileys encrypted-upload files and Chrome temporary profiles inside its own `temp/instance-*` folder.

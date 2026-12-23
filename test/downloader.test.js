@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { downloadQueue, processQueue, getQueueSnapshot, TEMP_DIR, BAILEYS_TEMP_DIR } from '../lib/downloader.js';
+import { TEST_FIXTURE_TMPDIR } from './helpers/temp.js';
 
 test('download queue streams a file to disk and passes a file path to WhatsApp', async () => {
     assert.equal(downloadQueue.length, 0, 'queue should start empty');
 
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-source-${process.pid}.bin`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-source-${process.pid}.bin`);
     const sourceSize = 12 * 1024 * 1024;
     const source = createWriteStream(sourcePath);
     for (let i = 0; i < 12; i++) {
@@ -75,7 +75,7 @@ test('download queue streams a file to disk and passes a file path to WhatsApp',
 });
 
 test('failed WhatsApp upload attempt temp files are cleared before retry', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-retry-cleanup-source-${process.pid}.bin`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-retry-cleanup-source-${process.pid}.bin`);
     const sourceSize = 32 * 1024;
     await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 6));
 
@@ -134,7 +134,7 @@ test('failed WhatsApp upload attempt temp files are cleared before retry', async
 });
 
 test('season episode sends media only to destination JID and reports completion to requester', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-route-source-${process.pid}.bin`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-route-source-${process.pid}.bin`);
     const sourceSize = 256 * 1024;
     await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 7));
 
@@ -316,7 +316,7 @@ test('season queue prefetches one next episode during the current upload without
 
 
 test('a season download re-resolves a temporary failed final URL and retries the HTTP download', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-retry-source-${process.pid}.bin`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-retry-source-${process.pid}.bin`);
     const sourceSize = 64 * 1024;
     await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 9));
     let httpRequests = 0;
@@ -419,7 +419,7 @@ test('failed season link resolution sends a minimal partial report to destinatio
 
 
 test('multi-JID season sends the media payload once without a Forwarded marker and reports to every JID and group', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-relay-media-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-relay-media-${process.pid}.mp4`);
     const mp4 = Buffer.alloc(1024);
     mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
     mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
@@ -503,7 +503,7 @@ test('multi-JID season sends the media payload once without a Forwarded marker a
 });
 
 test('a failed raw media relay falls back to direct upload for that destination and continues', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-relay-fallback-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-relay-fallback-${process.pid}.mp4`);
     const mp4 = Buffer.alloc(1024);
     mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
     mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
@@ -566,7 +566,7 @@ test('a failed raw media relay falls back to direct upload for that destination 
 });
 
 test('HTML error pages are never sent; a fresh media response is retried and sent to multiple JIDs only', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-valid-mp4-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-valid-mp4-${process.pid}.mp4`);
     const sourceSize = 1024;
     const mp4 = Buffer.alloc(sourceSize);
     mp4.writeUInt32BE(24, 0);
@@ -664,7 +664,7 @@ test('HTML error pages are never sent; a fresh media response is retried and sen
 });
 
 test('a batch continues to the next recipient when one destination upload throws', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-multi-jid-fail-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-multi-jid-fail-${process.pid}.mp4`);
     const mp4 = Buffer.alloc(1024);
     mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
     mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
@@ -719,7 +719,7 @@ test('a batch continues to the next recipient when one destination upload throws
 });
 
 test('CineSubz rejects HTML disguised as octet-stream and forces extension from real video signature', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-octet-html-valid-mp4-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-octet-html-valid-mp4-${process.pid}.mp4`);
     const sourceSize = 1024;
     const mp4 = Buffer.alloc(sourceSize);
     mp4.writeUInt32BE(24, 0);
@@ -806,7 +806,7 @@ test('CineSubz rejects HTML disguised as octet-stream and forces extension from 
 
 
 test('season media send retries transient WhatsApp transport errors before marking a JID failed', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-send-retry-${process.pid}.mp4`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-send-retry-${process.pid}.mp4`);
     const mp4 = Buffer.alloc(1024);
     mp4.writeUInt32BE(24, 0); mp4.write('ftyp', 4); mp4.write('isom', 8);
     mp4.writeUInt32BE(0x200, 12); mp4.write('isom', 16); mp4.write('iso2', 20); mp4.write('avc1', 24);
@@ -864,7 +864,7 @@ test('season media send retries transient WhatsApp transport errors before marki
 
 
 test('queue snapshot always exposes the active resolver and waiting jobs', async () => {
-    const sourcePath = path.join(os.tmpdir(), `wa-bot-queue-snapshot-${process.pid}.bin`);
+    const sourcePath = path.join(TEST_FIXTURE_TMPDIR, `wa-bot-queue-snapshot-${process.pid}.bin`);
     await fs.promises.writeFile(sourcePath, Buffer.alloc(4096, 3));
     const server = http.createServer((request, response) => {
         response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '4096' });
