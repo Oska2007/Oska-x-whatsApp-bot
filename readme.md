@@ -430,3 +430,8 @@ Oska-x-whatsApp-bot/
 ├── session/       # created on first link; private WhatsApp credentials
 └── temp/          # created automatically; temporary jobs only
 ```
+
+
+### Test runner isolation (v7.4.1)
+
+`npm test` runs only `*.test.js` files inside `test/`. It creates a unique temporary root for the test workers and removes it afterward. This prevents Node's automatic test discovery from encountering Chrome runtime entries such as `SingletonCookie`, and prevents cleanup tests from touching a live PM2 instance's `temp/instance-pm2-*` directory.
