@@ -1,16 +1,20 @@
-# WhatsApp Bot v7.5 – Disk Cleanup & Restart Update (සිංහල)
+# WhatsApp Bot v7.5.1 – Downloads Cleanup & Restart Update (සිංහල)
 
 මෙම update එක `wa-bot` (Bot 1) එකේ disk cleanup සහ restart cleanup නිවැරදි කරයි. `wa-bot-2` හෝ `tipiz-admin` process එකට code එකෙන් කිසිම බලපෑමක් කරන්නේ නැහැ.
 
-## v7.5 එකෙන් වෙනස් වන දේ
+## v7.5.1 සහ v7.5 cleanup වෙනස්කම්
 
 - Bot 1 start වන සෑම වාරයකම තමන්ගේ `temp/instance-pm2-<id>/` folder එක සම්පූර්ණයෙන් ඉවත් කර හිස් `downloads/`, `baileys-tmp/`, `chrome-tmp/` folders නැවත හදනවා. ඒ නිසා restart එකට කලින් තිබුණු completed downloads, partial downloads, encrypted upload copies සහ Chrome cache සියල්ල ඉවත් වෙනවා.
 - PM2 `SIGINT`/`SIGTERM` restart/stop signal ලැබුණාම active download එක, season prefetch එක, upload socket එක නවත්වලා Chrome process එක close කරලා temp files clear කරන graceful shutdown handler එකක් එකතු කරලා තියෙනවා.
 - Process එක hard-kill වුණත් ඊළඟ startup එකේ කලින් PM2 id එකේ temp folder එක wipe කරනවා. PM2 id එක වෙනස් වී තිබුණොත් PID මගින් dead bot instance folder එක හඳුනාගෙන ඉවත් කරනවා.
 - Chrome detached process එකක් orphan වී තිබුණොත්, එහි `--user-data-dir` එක මේ Bot 1 temp root එකටම අයත් බව `/proc` හරහා තහවුරු කරලා පමණක් එහි process group එක kill කරනවා. වෙනත් Chrome/browser හෝ `wa-bot-2` process මකා දමන්නේ නැහැ.
 - Chrome disk cache 16 MB සහ media cache 8 MB ලෙස cap කරනවා.
+- Chrome browser එකට video file එකක් `~/Downloads` තුළ save කරන්න නොදෙන්න CDP `Browser.setDownloadBehavior: deny` (පැරණි Chromium සඳහා Page-domain fallback) යොදනවා. Resolver එකට අවශ්‍ය වන්නේ signed URL එක හඳුනාගැනීම පමණයි; වෙනම video copy එකක් Chrome මඟින් download විය යුතු නැහැ.
+- පරණ versions නිසා `~/Downloads` තුළ ඉතිරි වූ files restart/startup cleanup එකේදී සීමිතව ඉවත් කරනවා: නම තුළ `CineSubz` තියෙන top-level video files (`mp4/mkv/webm/m4v/avi/mov`) සහ `Unconfirmed <number>.crdownload` partial Chrome files පමණයි. `CineSubz` නම ඇති `.crdownload`, `.part`, `.download` partial files ද ඉවත් කරනවා. අනෙක් Downloads files, folders සහ symlinks මකන්නේ නැහැ. වෙනත් process එකක් තවමත් open කරගෙන සිටින matching file එකක් ද මකා නොදමා skip කරනවා.
 - Bot 1 PM2 log files දෙක පමණක් rotate කරන script එකක් එකතු කරලා තියෙනවා. PM2-global logrotate module එකක් install කරන්නේ නැහැ.
 - WhatsApp `session/`, `.env`, `node_modules/`, source files හෝ වෙනත් app folders delete කරන්නේ නැහැ.
+
+මෙය `~/Downloads` cleanup සම්බන්ධ v7.5.1 fix එකයි. කලින් output එකේ පෙනුණු `CineSubz` නමින් තිබුණු video files සහ `Unconfirmed 581857.crdownload` වැනි Chrome partial file එක default Downloads folder එකේ තිබුණු නිසා `temp/instance-pm2-1/` reset එකෙන් ඒවාට ළඟා වුණේ නැහැ. දැන් ඒ legacy pattern පමණක් cleanup කරනවා.
 
 ## Update කරන පියවර
 

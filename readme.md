@@ -1,8 +1,8 @@
-# Oska x WhatsApp Bot — CineSubz v7.5 Disk Cleanup Hardening
+# Oska x WhatsApp Bot — CineSubz v7.5.1 Disk Cleanup Hardening
 
 A WhatsApp automation bot built with Baileys. This release hardens the Bot 1 temporary-storage lifecycle so an interrupted download/upload does not remain on disk after a PM2 restart.
 
-## v7.5 disk cleanup and restart hardening
+## v7.5.1 Downloads-folder cleanup and v7.5 restart hardening
 
 - On every startup, removes the complete `temp/instance-<this-pm2-id>/` tree before accepting WhatsApp jobs. This removes completed downloads, partial/in-progress downloads left by the previous process, Baileys encrypted upload files, and Chrome profiles/cache files. The `session/` directory is outside this tree and is preserved.
 - On `.restart`, `pm2 restart`, `pm2 stop`, `SIGINT`, `SIGTERM`, or PM2 shutdown message, stops new queue work, aborts the active download and season prefetch, closes the WhatsApp socket when needed to interrupt a Bailey's upload, stops Chrome, waits for bounded cleanup, then empties this PM2 instance's temp root.
@@ -10,6 +10,8 @@ A WhatsApp automation bot built with Baileys. This release hardens the Bot 1 tem
 - Continues to isolate `downloads/`, `baileys-tmp/` and `chrome-tmp/` by PM2 instance id. Stale instance folders belonging to dead bot processes are removed; folders owned by live processes are preserved.
 - Keeps streaming downloads on disk and reserves enough space for the original file plus Baileys' encrypted upload copy. It does not load the whole video into RAM.
 - Caps Chrome's disk cache and media cache to reduce temporary peaks while resolving CineSubz links.
+- Explicitly denies Chrome-initiated media downloads through the Chrome DevTools Protocol. The resolver only needs to observe the signed URL; it must not save another copy into the Linux default `~/Downloads` folder.
+- On startup and graceful restart, removes legacy files left by older resolver builds in `~/Downloads`, but only top-level files whose names contain `CineSubz` and have a video extension or `.crdownload`/`.part`/`.download` partial extension, plus Chrome's `Unconfirmed <number>.crdownload` partial-download files. Other Downloads items and subfolders are preserved, and any matching file still open by a process is skipped so an active download is not interrupted.
 - Adds Bot 1-only log rotation. It watches only `~/.pm2/logs/wa-bot-out.log` and `wa-bot-error.log`, rotates at 10 MB and keeps five compressed archives. It does not install the PM2-global `pm2-logrotate` module and does not rotate `wa-bot-2` or `tipiz-admin` logs.
 - Does not delete or rewrite `session/`, `.env`, source files, `node_modules/`, or any other PM2 application's temporary files.
 
