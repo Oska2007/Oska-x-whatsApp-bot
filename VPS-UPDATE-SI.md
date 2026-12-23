@@ -1,4 +1,61 @@
-# WhatsApp Bot v7.4 Speed + Baileys Update – VPS Update Guide (සිංහල)
+# WhatsApp Bot v7.5 – Disk Cleanup & Restart Update (සිංහල)
+
+මෙම update එක `wa-bot` (Bot 1) එකේ disk cleanup සහ restart cleanup නිවැරදි කරයි. `wa-bot-2` හෝ `tipiz-admin` process එකට code එකෙන් කිසිම බලපෑමක් කරන්නේ නැහැ.
+
+## v7.5 එකෙන් වෙනස් වන දේ
+
+- Bot 1 start වන සෑම වාරයකම තමන්ගේ `temp/instance-pm2-<id>/` folder එක සම්පූර්ණයෙන් ඉවත් කර හිස් `downloads/`, `baileys-tmp/`, `chrome-tmp/` folders නැවත හදනවා. ඒ නිසා restart එකට කලින් තිබුණු completed downloads, partial downloads, encrypted upload copies සහ Chrome cache සියල්ල ඉවත් වෙනවා.
+- PM2 `SIGINT`/`SIGTERM` restart/stop signal ලැබුණාම active download එක, season prefetch එක, upload socket එක නවත්වලා Chrome process එක close කරලා temp files clear කරන graceful shutdown handler එකක් එකතු කරලා තියෙනවා.
+- Process එක hard-kill වුණත් ඊළඟ startup එකේ කලින් PM2 id එකේ temp folder එක wipe කරනවා. PM2 id එක වෙනස් වී තිබුණොත් PID මගින් dead bot instance folder එක හඳුනාගෙන ඉවත් කරනවා.
+- Chrome detached process එකක් orphan වී තිබුණොත්, එහි `--user-data-dir` එක මේ Bot 1 temp root එකටම අයත් බව `/proc` හරහා තහවුරු කරලා පමණක් එහි process group එක kill කරනවා. වෙනත් Chrome/browser හෝ `wa-bot-2` process මකා දමන්නේ නැහැ.
+- Chrome disk cache 16 MB සහ media cache 8 MB ලෙස cap කරනවා.
+- Bot 1 PM2 log files දෙක පමණක් rotate කරන script එකක් එකතු කරලා තියෙනවා. PM2-global logrotate module එකක් install කරන්නේ නැහැ.
+- WhatsApp `session/`, `.env`, `node_modules/`, source files හෝ වෙනත් app folders delete කරන්නේ නැහැ.
+
+## Update කරන පියවර
+
+1. දැනට active download/upload එකක් ඉවර වෙන තුරු ඉන්න. WhatsApp `.q` මඟින් queue එක හිස් බව බලන්න.
+2. ZIP එක extract කරලා project files replace කරන්න. `.env`, `session/`, `node_modules/`, `temp/`, `.git/` overwrite කරන්න එපා.
+3. Ubuntu terminal එකේ:
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+npm test
+```
+
+සියලු tests pass වුණොත් පමණක් Bot 1 restart කරන්න:
+
+```bash
+pm2 restart wa-bot --kill-timeout 30000 --update-env
+pm2 save
+pm2 status
+```
+
+`--kill-timeout 30000` එකෙන් PM2 හට shutdown cleanup සඳහා 30 seconds දෙනවා. PM2 default එක 1600 ms පමණක් නිසා මෙය යොදන එක වැදගත්. මෙය `wa-bot` නමැති process එකට පමණයි.
+
+## Bot 1 log rotation (වෙනත් apps වලට බලපෑමක් නැහැ)
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+bash scripts/setup-wa-bot-logrotate.sh
+```
+
+මෙය `~/.pm2/logs/wa-bot-out.log` සහ `wa-bot-error.log` දෙක පමණක් සෑම මිනිත්තු 5කට වරක් පරීක්ෂා කර 10 MB ඉක්මවූ විට rotate කරනවා. `wa-bot-2` සහ `tipiz-admin` log files වෙනස් කරන්නේ නැහැ.
+
+## Cleanup verify කිරීම
+
+Bot එක online වූ පසු:
+
+```bash
+pm2 status
+du -sh ~/Oska-x-whatsApp-bot/temp/instance-* 2>/dev/null
+find ~/Oska-x-whatsApp-bot/temp/instance-* -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -20
+```
+
+Restart cleanup අවසානයේ `.owner.json` හැර downloads, Baileys encrypted temp හෝ Chrome cache files ඉතිරි නොවිය යුතුයි. WhatsApp session එක වෙනම `session/` folder එකේ තිබෙන නිසා login එක රැකෙනවා.
+
+---
+
 
 මෙම update එක CineSubz Season processing, queue/progress visibility, WhatsApp upload timeout handling සහ group completion messages යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා. එකම `session/` folder එකට PM2 processes දෙකක් run කරන්න එපා; ඒවාට වෙන වෙනම in-memory queues තියෙන නිසා `.q` වෙනත් process එකේ queue එක පෙන්විය හැකියි.
 
@@ -22,19 +79,7 @@
 
 Media job එකක් success/fail/cancel වුණාම source video එකත් Baileys encrypted upload temp files ටිකත් delete කරනවා. දැන් temp folder එකට owner PID marker එකක් දානවා. VPS restart/crash එකකින් ඉතිරි වුණු folder එකක owner process එක තවම run වෙනවා නම් ඒක delete කරන්නේ නැහැ; dead process එකක folder එක පමණක් startup එකේ ඉවත් කරනවා. පරණ version එකේ PID නම folder වල PID එක process list එකෙන් පරීක්ෂා කරනවා; PID එකක් verify කරන්න බැරි ownerless PM2 folders ආරක්ෂාවට delete කරන්නේ නැහැ.
 
-PM2 logs default එකෙන් `~/.pm2/logs` ඇතුළේ තබන නිසා ඒවාත් වැඩිවෙලා disk එක පිරෙන්න පුළුවන්. දැන් `scripts/setup-pm2-logrotate.sh` මඟින් PM2 log rotation එක set කළ හැකියි: එක් active log එක 10 MB ඉක්මවූ විට rotate වෙනවා, පරණ compressed logs 7ක් දක්වා තබනවා, දිනකට වරක්ත් rotate කරනවා. මෙය PM2 global module එකක්; project dependencies වලට එකතු කරලා නැහැ.
-
-Log rotation එක එක වරක් setup කරන්න, bot එක run කරන Linux user එකෙන්ම (සාමාන්‍යයෙන් `ubuntu`; `sudo` භාවිත නොකර):
-
-```bash
-cd ~/Oska-x-whatsApp-bot
-bash scripts/setup-pm2-logrotate.sh
-pm2 status
-pm2 conf | grep -A 12 -B 2 pm2-logrotate
-du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
-```
-
-මෙම log rotation setup එක current logs wipe කරන්නේවත් WhatsApp `session/` එකට අත තබන්නේවත් නැහැ.
+PM2 logs සඳහා මෙම release එක Bot 1-only log rotation script එකක් ලබාදෙනවා: `bash scripts/setup-wa-bot-logrotate.sh`. එය `wa-bot-out.log` සහ `wa-bot-error.log` පමණක් 10 MB ඉක්මවූ විට rotate කරනවා. `pm2-logrotate` global module එක භාවිත කරන්නේ නැහැ; ඒ නිසා `wa-bot-2` සහ `tipiz-admin` logs නොවෙනස්ව පවතිනවා.
 
 ### Media cleanup update
 
@@ -159,7 +204,7 @@ which google-chrome-stable
 ඒවා හරි නම්:
 
 ```bash
-pm2 restart wa-bot --update-env
+pm2 restart wa-bot --kill-timeout 30000 --update-env
 pm2 logs wa-bot --lines 80
 ```
 
@@ -239,7 +284,7 @@ Update එකෙන් පස්සේ bot එක start නොවුණොත්
 cd ~/Oska-x-whatsApp-bot
 cp -a "$BACKUP"/. .
 npm install --omit=dev
-pm2 restart wa-bot --update-env
+pm2 restart wa-bot --kill-timeout 30000 --update-env
 ```
 
 `session/` folder එක delete කරන්න එපා. එය WhatsApp pairing credentials තබාගන්නා folder එකයි.

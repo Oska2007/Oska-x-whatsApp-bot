@@ -15,16 +15,26 @@ import { formatBytes, getDiskSpaceInfo } from './lib/utils.js';
 import { handleCommand } from './handlers/commandHandler.js';
 import {
     handleCineSubzMessage,
-    getCinesubzConversationKey
+    getCinesubzConversationKey,
+    clearCineSubzState
 } from './handlers/cinesubzHandler.js';
 import { promptSetup } from './lib/startup.js';
-import { TEMP_DIR, clearOwnTemporaryFiles, isShuttingDown } from './lib/downloader.js';
+import {
+    TEMP_DIR,
+    clearOwnTemporaryFiles,
+    isShuttingDown,
+    stopAllDownloadJobs
+} from './lib/downloader.js';
+import { abortCineSubzResolver } from './lib/cinesubzResolver.js';
 
 // ============================================================
 // Global Error Handlers
 // ============================================================
+let requestProcessShutdown = null;
 process.on('uncaughtException', (err) => {
-    console.error('❌ Uncaught Exception:', err.message || err);
+    console.error('❌ Uncaught Exception:', err?.stack || err?.message || err);
+    if (requestProcessShutdown) void requestProcessShutdown('uncaughtException', 1);
+    else process.exit(1);
 });
 process.on('unhandledRejection', (reason) => {
     console.error('❌ Unhandled Rejection:', reason);
@@ -40,7 +50,8 @@ try {
     await clearOwnTemporaryFiles();
     console.log(`🧹 Cleared this bot instance's temporary job folders: ${TEMP_DIR}`);
 } catch (error) {
-    console.error('⚠️ Temp cleanup failed:', error.message);
+    console.error('❌ Startup temp cleanup failed; refusing to start with old media files present:', error?.stack || error?.message || error);
+    process.exit(1);
 }
 
 // ============================================================
@@ -66,6 +77,57 @@ const lidToPnCache = new Map();
 let currentSock = null;
 let reconnectTimer = null;
 let isConnecting = false;
+let dedupCleanupTimer = null;
+let processShutdownPromise = null;
+
+/**
+ * PM2 sends SIGINT (or SIGTERM when configured) before replacing a process.
+ * Stop current/prefetched transfers, terminate detached Chrome, and clear this
+ * PM2 instance's complete temp root before exiting. `session/` is never touched.
+ */
+async function gracefulProcessShutdown(reason, exitCode = 0) {
+    if (processShutdownPromise) return processShutdownPromise;
+
+    processShutdownPromise = (async () => {
+        console.warn(`[Shutdown] ${reason} received; cancelling Bot 1 jobs and cleaning temporary storage...`);
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        if (dedupCleanupTimer) {
+            clearInterval(dedupCleanupTimer);
+            dedupCleanupTimer = null;
+        }
+
+        try { clearCineSubzState(); } catch (error) {
+            console.warn(`[Shutdown] Could not clear interactive CineSubz state: ${error?.message || error}`);
+        }
+        try { abortCineSubzResolver(); } catch (error) {
+            console.warn(`[Shutdown] Could not stop Chrome immediately: ${error?.message || error}`);
+        }
+
+        try {
+            const result = await stopAllDownloadJobs({ sock: currentSock, timeoutMs: 20_000 });
+            console.log(
+                `[Shutdown] Cleanup finished. Cancelled ${result.cancelledJobs} queued/active job(s); ` +
+                `timed out: ${result.timedOut ? 'yes' : 'no'}.`
+            );
+        } catch (error) {
+            console.error('[Shutdown] Cleanup failed:', error?.stack || error?.message || error);
+        }
+
+        process.exit(exitCode);
+    })();
+
+    return processShutdownPromise;
+}
+
+requestProcessShutdown = gracefulProcessShutdown;
+process.once('SIGINT', () => { void gracefulProcessShutdown('SIGINT', 0); });
+process.once('SIGTERM', () => { void gracefulProcessShutdown('SIGTERM', 0); });
+process.on('message', (message) => {
+    if (message === 'shutdown') void gracefulProcessShutdown('PM2 shutdown message', 0);
+});
 
 // ============================================================
 // ✅ FIX #3: Message dedup (prevent duplicate replies)
@@ -74,11 +136,12 @@ const processedMsgIds = new Set();
 const MSG_ID_TTL = 5 * 60 * 1000; // 5 minutes
 
 // Periodic cleanup for dedup set
-setInterval(() => {
+dedupCleanupTimer = setInterval(() => {
     if (processedMsgIds.size > 500) {
         processedMsgIds.clear();
     }
 }, MSG_ID_TTL);
+dedupCleanupTimer.unref?.();
 
 async function resolvePN(sock, lidJid) {
     if (!lidJid || !lidJid.endsWith('@lid')) return null;

@@ -1,7 +1,39 @@
-# Oska x WhatsApp Bot — CineSubz v7.4 Speed + Baileys Update
+# Oska x WhatsApp Bot — CineSubz v7.5 Disk Cleanup Hardening
 
-A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
+A WhatsApp automation bot built with Baileys. This release hardens the Bot 1 temporary-storage lifecycle so an interrupted download/upload does not remain on disk after a PM2 restart.
 
+## v7.5 disk cleanup and restart hardening
+
+- On every startup, removes the complete `temp/instance-<this-pm2-id>/` tree before accepting WhatsApp jobs. This removes completed downloads, partial/in-progress downloads left by the previous process, Baileys encrypted upload files, and Chrome profiles/cache files. The `session/` directory is outside this tree and is preserved.
+- On `.restart`, `pm2 restart`, `pm2 stop`, `SIGINT`, `SIGTERM`, or PM2 shutdown message, stops new queue work, aborts the active download and season prefetch, closes the WhatsApp socket when needed to interrupt a Bailey's upload, stops Chrome, waits for bounded cleanup, then empties this PM2 instance's temp root.
+- During startup cleanup, detects detached Chrome/Chromium processes whose exact `--user-data-dir` points inside this bot instance's `chrome-tmp/` and terminates only those process groups before removing the profile folder. It does not kill other browsers.
+- Continues to isolate `downloads/`, `baileys-tmp/` and `chrome-tmp/` by PM2 instance id. Stale instance folders belonging to dead bot processes are removed; folders owned by live processes are preserved.
+- Keeps streaming downloads on disk and reserves enough space for the original file plus Baileys' encrypted upload copy. It does not load the whole video into RAM.
+- Caps Chrome's disk cache and media cache to reduce temporary peaks while resolving CineSubz links.
+- Adds Bot 1-only log rotation. It watches only `~/.pm2/logs/wa-bot-out.log` and `wa-bot-error.log`, rotates at 10 MB and keeps five compressed archives. It does not install the PM2-global `pm2-logrotate` module and does not rotate `wa-bot-2` or `tipiz-admin` logs.
+- Does not delete or rewrite `session/`, `.env`, source files, `node_modules/`, or any other PM2 application's temporary files.
+
+### Install Bot 1-only PM2 log rotation
+
+Run as the normal Ubuntu user that owns `wa-bot` (not with `sudo`):
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+bash scripts/setup-wa-bot-logrotate.sh
+```
+
+The script creates a user cron check every five minutes and targets only the two `wa-bot` log files.
+
+### PM2 restart timeout
+
+PM2's default graceful-stop timeout is 1600 ms. Set a longer timeout so the bot can abort active streams and remove its temporary tree before PM2 force-kills the process:
+
+```bash
+pm2 restart wa-bot --kill-timeout 30000 --update-env
+pm2 save
+```
+
+Even if the process is force-killed, the next startup performs a full cleanup of the previous `wa-bot` instance temp tree and attempts to stop orphan Chrome processes before reconnecting. The WhatsApp session remains untouched.
 ## v7.4 speed and Baileys update
 
 - Pins the current Baileys stable release, `@whiskeysockets/baileys@7.3.0`, and uses the official default socket import. Baileys 7.3.0 includes media/reliability fixes and no public API removals; preserve a backup of `session/` before updating because this project is upgrading from 7.0.0.
@@ -22,27 +54,17 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 
 - Keeps every bot PM2 instance's downloads, Baileys encrypted-upload files and Chrome temporary profiles inside its own `temp/instance-*` folder.
 - Deletes the downloaded source and clears Baileys/OS temp files after each completed/failed/cancelled job; startup also removes abandoned instance folders only when the recorded process is no longer running (legacy PID-named folders are checked against their Node PID; unidentifiable ownerless PM2 folders are preserved safely).
-- Adds an installation script for PM2 log rotation: current logs rotate at 10 MB, up to seven compressed archives are retained, and a daily rotation is also configured. This prevents `~/.pm2/logs` from growing without a limit.
+- Earlier versions documented a PM2-global log-rotation module. v7.5 supersedes that setup with a Bot 1-only logrotate script so other PM2 applications are not changed.
 - Keeps V8 reference release/GC after every job when Node runs with `--expose-gc`.
 
-### Configure PM2 log rotation once
-
-Run this as the same Linux user that owns and runs the bot (normally `ubuntu`; do not use `sudo`):
+### Check Bot 1 temporary storage and logs
 
 ```bash
-cd ~/Oska-x-whatsApp-bot
-bash scripts/setup-pm2-logrotate.sh
+du -sh ~/Oska-x-whatsApp-bot/temp/instance-* 2>/dev/null
+du -sh ~/.pm2/logs/wa-bot-out.log ~/.pm2/logs/wa-bot-error.log 2>/dev/null
 ```
 
-Check the module and disk usage:
-
-```bash
-pm2 status
-pm2 conf | grep -A 12 -B 2 pm2-logrotate
-du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
-```
-
-The log-rotation module is installed in PM2, not in this project's `package.json`, so `npm install` does not remove it.
+For Bot 1-only log rotation, use `scripts/setup-wa-bot-logrotate.sh` as described above. Do not install the PM2-global `pm2-logrotate` module when you want to leave `wa-bot-2` and `tipiz-admin` logs unchanged.
 
 ## v7.2 cleanup update
 
@@ -225,7 +247,7 @@ Useful PM2 commands:
 ```bash
 pm2 status
 pm2 logs wa-bot --lines 100
-pm2 restart wa-bot --update-env
+pm2 restart wa-bot --kill-timeout 30000 --update-env
 pm2 stop wa-bot
 pm2 start wa-bot
 ```
@@ -321,7 +343,7 @@ If `git status` shows local code changes, back them up or commit/stash them befo
 git pull --ff-only
 npm install --omit=dev
 npm test
-pm2 restart wa-bot --update-env
+pm2 restart wa-bot --kill-timeout 30000 --update-env
 pm2 logs wa-bot --lines 60
 ```
 
@@ -331,16 +353,15 @@ If `package-lock.json` is already tracked in your own repository, commit your lo
 
 Media temp files are removed automatically after each job. The startup cleanup also removes abandoned bot instance temp folders only when the owner PID is no longer alive; a live second bot instance is never cleaned. Do not manually remove the active `temp/instance-*` folder while a download/upload is in progress.
 
-PM2 stores logs in `~/.pm2/logs` by default. Configure rotation once with:
+PM2 stores logs in `~/.pm2/logs` by default. Configure rotation for Bot 1 only with:
 
 ```bash
 cd ~/Oska-x-whatsApp-bot
-bash scripts/setup-pm2-logrotate.sh
-pm2 conf | grep -A 12 -B 2 pm2-logrotate
+bash scripts/setup-wa-bot-logrotate.sh
 du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
 ```
 
-The configured limits are 10 MB per active log before rotation, seven compressed rotated files retained, and an additional daily rotation. Rotated logs are retained for troubleshooting; the setup does not wipe current logs or delete your WhatsApp session.
+The Bot 1-only script rotates only `wa-bot-out.log` and `wa-bot-error.log` at 10 MB, retaining five compressed archives. It does not rotate `wa-bot-2` or `tipiz-admin`.
 
 ### Disk space and large files
 
@@ -366,7 +387,7 @@ Run from the project directory:
 cd ~/Oska-x-whatsApp-bot
 npm install --omit=dev
 npm ls cheerio --depth=0
-pm2 restart wa-bot --update-env
+pm2 restart wa-bot --kill-timeout 30000 --update-env
 ```
 
 ### `Chrome/Chromium was not found`
