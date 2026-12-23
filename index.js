@@ -1,8 +1,9 @@
-import { 
-    makeWASocket, 
-    useMultiFileAuthState, 
-    DisconnectReason, 
-    fetchLatestBaileysVersion 
+import './lib/temp.js'; // Configure isolated temp paths before Baileys is loaded.
+import makeWASocket, {
+    useMultiFileAuthState,
+    makeCacheableSignalKeyStore,
+    DisconnectReason,
+    fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import pino from 'pino';
@@ -125,14 +126,23 @@ async function connectToWhatsApp() {
         }
 
         const { state, saveCreds } = await useMultiFileAuthState('./session');
-        const { version } = await fetchLatestBaileysVersion();
+        const { version, isLatest } = await fetchLatestBaileysVersion();
+        const logger = pino({ level: 'warn' });
+        if (isLatest === false) {
+            console.warn('[Baileys] The fetched WhatsApp Web version is not the newest published version.');
+        }
 
         const sock = makeWASocket({
             version,
-            auth: state,
+            // The cache reduces repeated Signal-key disk reads during message
+            // encryption/decryption without changing the on-disk session format.
+            auth: {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, logger)
+            },
             // Warn-level logs preserve useful WebSocket/handshake errors while
             // avoiding the very noisy full debug protocol trace.
-            logger: pino({ level: 'warn' }),
+            logger,
             // Let Baileys use its supported default browser identity.
             markOnlineOnConnect: false,
             connectTimeoutMs: 60000,

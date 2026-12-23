@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { downloadQueue, processQueue, getQueueSnapshot, TEMP_DIR } from '../lib/downloader.js';
+import { downloadQueue, processQueue, getQueueSnapshot, TEMP_DIR, BAILEYS_TEMP_DIR } from '../lib/downloader.js';
 
 test('download queue streams a file to disk and passes a file path to WhatsApp', async () => {
     assert.equal(downloadQueue.length, 0, 'queue should start empty');
@@ -44,8 +44,9 @@ test('download queue streams a file to disk and passes a file path to WhatsApp',
             if (content?.document?.url) {
                 const stats = await fs.promises.stat(content.document.url);
                 sentFileSizes.push(stats.size);
-                assert.equal(path.dirname(content.document.url), TEMP_DIR);
+                assert.ok(path.dirname(content.document.url).startsWith(`${TEMP_DIR}${path.sep}`), 'each job must use a private workspace under this instance temp directory');
                 assert.equal(stats.size, sourceSize);
+                await fs.promises.writeFile(path.join(BAILEYS_TEMP_DIR, 'simulated-baileys-encrypted-upload.tmp'), 'temporary encrypted upload');
             }
         }
     };
@@ -64,10 +65,70 @@ test('download queue streams a file to disk and passes a file path to WhatsApp',
         await processQueue(fakeSocket);
         assert.deepEqual(sentFileSizes, [sourceSize]);
         assert.equal(downloadQueue.length, 0);
-        assert.deepEqual(await fs.promises.readdir(TEMP_DIR), []);
+        assert.deepEqual(await fs.promises.readdir(TEMP_DIR), [], 'the downloaded source file must be deleted after WhatsApp send');
+        assert.deepEqual(await fs.promises.readdir(BAILEYS_TEMP_DIR), [], 'Baileys/OS temporary upload files must be deleted after WhatsApp send');
     } finally {
         server.close();
         await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+test('failed WhatsApp upload attempt temp files are cleared before retry', async () => {
+    const sourcePath = path.join(os.tmpdir(), `wa-bot-retry-cleanup-source-${process.pid}.bin`);
+    const sourceSize = 32 * 1024;
+    await fs.promises.writeFile(sourcePath, Buffer.alloc(sourceSize, 6));
+
+    const server = http.createServer((request, response) => {
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(sourceSize),
+            'Content-Disposition': 'attachment; filename="retry-cleanup.bin"'
+        });
+        createReadStream(sourcePath).pipe(response);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const previousAttempts = process.env.WHATSAPP_MEDIA_SEND_ATTEMPTS;
+    process.env.WHATSAPP_MEDIA_SEND_ATTEMPTS = '2';
+    let mediaAttempts = 0;
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            if (!content?.document?.url) return;
+            mediaAttempts += 1;
+            if (mediaAttempts === 1) {
+                await fs.promises.writeFile(path.join(BAILEYS_TEMP_DIR, 'failed-upload.tmp'), 'failed attempt');
+                throw new Error('socket hang up');
+            }
+            assert.deepEqual(
+                await fs.promises.readdir(BAILEYS_TEMP_DIR),
+                [],
+                'temporary encrypted files from the failed attempt must be gone before retry'
+            );
+            await fs.promises.writeFile(path.join(BAILEYS_TEMP_DIR, 'successful-upload.tmp'), 'successful attempt');
+        }
+    };
+
+    try {
+        downloadQueue.push({
+            url: `http://127.0.0.1:${address.port}/retry-cleanup.bin`,
+            from: 'test@s.whatsapp.net',
+            msg: { key: { id: 'retry-cleanup-test' } },
+            fileName: 'retry-cleanup.bin',
+            fileSize: '32 KB',
+            sizeInBytes: sourceSize,
+            status: 'pending'
+        });
+
+        await processQueue(fakeSocket);
+        assert.equal(mediaAttempts, 2, 'the transient upload error should be retried once');
+        assert.deepEqual(await fs.promises.readdir(TEMP_DIR), []);
+        assert.deepEqual(await fs.promises.readdir(BAILEYS_TEMP_DIR), []);
+    } finally {
+        server.close();
+        await fs.promises.rm(sourcePath, { force: true });
+        if (previousAttempts === undefined) delete process.env.WHATSAPP_MEDIA_SEND_ATTEMPTS;
+        else process.env.WHATSAPP_MEDIA_SEND_ATTEMPTS = previousAttempts;
         downloadQueue.length = 0;
     }
 });
@@ -148,6 +209,107 @@ test('season episode sends media only to destination JID and reports completion 
     } finally {
         server.close();
         await fs.promises.rm(sourcePath, { force: true });
+        downloadQueue.length = 0;
+    }
+});
+
+
+
+test('season queue prefetches one next episode during the current upload without cross-cleaning files', async () => {
+    const episodeContent = {
+        '/S01E01': Buffer.alloc(384 * 1024, 1),
+        '/S01E02': Buffer.alloc(512 * 1024, 2)
+    };
+    const requests = [];
+    const server = http.createServer((request, response) => {
+        const body = episodeContent[request.url];
+        if (!body) {
+            response.writeHead(404).end();
+            return;
+        }
+        requests.push(request.url);
+        response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(body.length),
+            'Content-Disposition': `attachment; filename="${request.url.slice(1)}.bin"`
+        });
+        response.end(body);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const destination = '94770000000@s.whatsapp.net';
+    const batch = {
+        title: 'Prefetch Test',
+        season: 1,
+        quality: '720p',
+        totalEpisodes: 2,
+        queuedCount: 2,
+        succeeded: 0,
+        failed: 0,
+        remaining: 2,
+        unavailableEpisodes: [],
+        pageFailedEpisodes: [],
+        resolveFailedEpisodeNumbers: [],
+        downloadFailedEpisodeNumbers: [],
+        deliveryFailedEpisodeNumbers: [],
+        failureReasons: {},
+        recipientFailureCounts: {},
+        deliveredCopies: 0,
+        cancelled: false,
+        reported: false,
+        from: 'owner@s.whatsapp.net',
+        msg: { key: { id: 'prefetch-test' } },
+        deliveryJids: [destination]
+    };
+    const makeTask = (episode) => ({
+        url: `${baseUrl}/S01E0${episode}`,
+        from: 'owner@s.whatsapp.net',
+        deliveryJids: [destination],
+        deliveryJid: destination,
+        msg: { key: { id: `prefetch-episode-${episode}` } },
+        fileName: `S01E0${episode} - Prefetch Test.mp4`,
+        preserveFileName: true,
+        validateMedia: false,
+        seasonNumber: 1,
+        episodeNumber: episode,
+        batch,
+        batchPosition: episode,
+        batchTotal: 2,
+        sizeInBytes: episodeContent[`/S01E0${episode}`].length,
+        status: 'pending'
+    });
+    const firstTask = makeTask(1);
+    const secondTask = makeTask(2);
+    let overlapped = false;
+    const fakeSocket = {
+        async sendMessage(jid, content) {
+            if (!content?.document?.url) return;
+            const stats = await fs.promises.stat(content.document.url);
+            assert.ok(stats.size > 0, 'the active episode source must remain available during its upload');
+            if (/S01E01/.test(content.fileName || '')) {
+                const deadline = Date.now() + 10_000;
+                while (secondTask.status !== 'prefetched' && Date.now() < deadline) {
+                    await new Promise((resolve) => setTimeout(resolve, 20));
+                }
+                assert.equal(secondTask.status, 'prefetched', 'the next episode must finish downloading while this upload is still awaiting completion');
+                assert.ok(await fs.promises.stat(secondTask.tempFilePath));
+                overlapped = true;
+            }
+            return undefined;
+        }
+    };
+
+    try {
+        downloadQueue.push(firstTask, secondTask);
+        await processQueue(fakeSocket);
+        assert.equal(overlapped, true);
+        assert.deepEqual(requests, ['/S01E01', '/S01E02']);
+        assert.equal(downloadQueue.length, 0);
+        assert.deepEqual(await fs.promises.readdir(TEMP_DIR), [], 'both isolated episode workspaces must be deleted after their uploads');
+        assert.deepEqual(await fs.promises.readdir(BAILEYS_TEMP_DIR), [], 'Baileys upload temp files must be cleaned after the send attempts');
+    } finally {
+        server.close();
         downloadQueue.length = 0;
     }
 });

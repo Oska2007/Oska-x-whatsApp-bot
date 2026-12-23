@@ -4,14 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import config from '../config.js';
 import { getFileMetaData, formatBytes, getDetailedOS, getDiskSpaceInfo, getSwapMemoryInfo } from '../lib/utils.js';
-import { downloadQueue, processQueue, isProcessingQueue, getActiveTask, getQueueSnapshot, checkDownloadDiskCapacity, isShuttingDown, stopAllDownloadJobs } from '../lib/downloader.js';
+import { downloadQueue, processQueue, isProcessingQueue, getActiveTask, getQueueSnapshot, getPrefetchTask, cancelSeasonPrefetch, checkDownloadDiskCapacity, isShuttingDown, stopAllDownloadJobs } from '../lib/downloader.js';
 import { clearCineSubzState } from './cinesubzHandler.js';
 import { abortCineSubzResolver } from '../lib/cinesubzResolver.js';
 
-const restartLockPath = path.join(
-    os.tmpdir(),
-    `oska-whatsapp-restart-${Buffer.from(process.cwd()).toString('hex').slice(0, 20)}.lock`
-);
+const restartLockPath = path.join(process.cwd(), '.oska-whatsapp-restart.lock');
 
 function acquireRestartLock() {
     try {
@@ -84,6 +81,9 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
             } catch (error) {
                 console.error('[Restart] Clean shutdown error:', error?.stack || error?.message || error);
             } finally {
+                // Remove the project-level lock so an immediate later restart
+                // does not have to wait for the stale-lock timeout.
+                try { fs.unlinkSync(restartLockPath); } catch {}
                 // PM2 restarts this process automatically. The session directory
                 // is deliberately not touched by the cleanup routine.
                 setTimeout(() => process.exit(0), 350);
@@ -282,6 +282,15 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
             lines.push(`📺 *Season:* ${String(activeTask.seasonNumber).padStart(2, '0')} · Episode ${String(activeTask.episodeNumber).padStart(2, '0')}`);
             lines.push(`📚 *Episode in batch:* ${activeTask.batchPosition || '?'} / ${activeTask.batchTotal || activeTask.batch.queuedCount || '?'}`);
         }
+        const prefetchTask = getPrefetchTask();
+        if (prefetchTask && prefetchTask !== activeTask) {
+            const prefetchPhase = prefetchTask.stage || (prefetchTask.prefetchInProgress ? 'Prefetching next episode' : 'Prefetched');
+            lines.push(`⚡ *Next episode:* S${String(prefetchTask.seasonNumber).padStart(2, '0')}E${String(prefetchTask.episodeNumber).padStart(2, '0')} · ${prefetchPhase}`);
+            if (prefetchTask.prefetchInProgress) {
+                lines.push(`📥 *Next episode download:* ${formatBytes(prefetchTask.downloadedBytes || 0)} / ${prefetchTask.totalBytes ? formatBytes(prefetchTask.totalBytes) : 'Unknown'}`);
+                lines.push(`🚀 *Prefetch speed:* ${formatBytes(prefetchTask.speed || 0)}/s`);
+            }
+        }
 
         if (activeTask.status === 'downloading') {
             const downloaded = activeTask.downloadedBytes || 0;
@@ -384,6 +393,7 @@ export async function handleCommand(sock, msg, from, textMessage, { isOwner = fa
         // Remove waiting jobs. Keep the active task visible in .du/.q until its
         // stream and temp-file cleanup have completed.
         downloadQueue.length = 0;
+        await cancelSeasonPrefetch('Queue cleared by owner.');
 
         await sock.sendMessage(from, { react: { text: '✅', key: msg.key } });
         await sock.sendMessage(from, { text: `🛑 Queue cleared and active downloads cancelled.` }, { quoted: msg });

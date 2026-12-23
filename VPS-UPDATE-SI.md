@@ -1,6 +1,37 @@
-# WhatsApp Bot v7.1 Hotfix – VPS Update Guide (සිංහල)
+# WhatsApp Bot v7.4 Speed + Baileys Update – VPS Update Guide (සිංහල)
 
 මෙම update එක CineSubz Season processing, queue/progress visibility, WhatsApp upload timeout handling සහ group completion messages යාවත්කාලීන කරයි. Update කිරීමට පෙර දැනට ක්‍රියාත්මක download/upload jobs අවසන් වන තුරු ඉන්න. `.env` හෝ `session/` folder එක overwrite/delete කරන්න එපා. එකම `session/` folder එකට PM2 processes දෙකක් run කරන්න එපා; ඒවාට වෙන වෙනම in-memory queues තියෙන නිසා `.q` වෙනත් process එකේ queue එක පෙන්විය හැකියි.
+
+## v7.4 Speed + Baileys 7.3.0 update
+
+- Baileys version එක `7.0.0` සිට `7.3.0` stable release එකට update කරලා තියෙනවා. WhatsApp connection/session files වෙනස් කිරීමට පෙර `session/` folder එක backup කරන්න. Update කරනකොට `session/` delete හෝ overwrite කරන්න එපා.
+- Signal key files නැවත නැවත disk එකෙන් කියවන එක අඩු කරන්න `makeCacheableSignalKeyStore` එක එකතු කරලා තියෙනවා. මෙය disk I/O අඩු කරන in-memory cache එකක් නිසා සුළු RAM ප්‍රමාණයක් භාවිත කරනවා.
+- Season එකක දැනට තියෙන episode එක WhatsApp upload වෙන අතරතුර ඊළඟ episode එක පමණක් download වෙනවා. WhatsApp uploads දෙකක් එකවර සිදුවන්නේ නැහැ. Episode order එක වෙනස් වෙන්නේ නැහැ.
+- එක් episode එකකට වෙනම temp workspace එකක්. Current upload cleanup එකෙන් prefetch කරපු next episode එක මැකෙන්නේ නැහැ.
+- `chrome-tmp/` සහ `baileys-tmp/` folders වෙන් කරලා තියෙන නිසා upload temp cleanup එකෙන් prefetch Chrome profile එක delete වෙන්නේ නැහැ.
+- Prefetch disable කරන්න `SEASON_PREFETCH=0` environment variable එක යොදන්න. Default එක enabled.
+
+### Disk + PM2 Logs cleanup update
+
+Media job එකක් success/fail/cancel වුණාම source video එකත් Baileys encrypted upload temp files ටිකත් delete කරනවා. දැන් temp folder එකට owner PID marker එකක් දානවා. VPS restart/crash එකකින් ඉතිරි වුණු folder එකක owner process එක තවම run වෙනවා නම් ඒක delete කරන්නේ නැහැ; dead process එකක folder එක පමණක් startup එකේ ඉවත් කරනවා. පරණ version එකේ PID නම folder වල PID එක process list එකෙන් පරීක්ෂා කරනවා; PID එකක් verify කරන්න බැරි ownerless PM2 folders ආරක්ෂාවට delete කරන්නේ නැහැ.
+
+PM2 logs default එකෙන් `~/.pm2/logs` ඇතුළේ තබන නිසා ඒවාත් වැඩිවෙලා disk එක පිරෙන්න පුළුවන්. දැන් `scripts/setup-pm2-logrotate.sh` මඟින් PM2 log rotation එක set කළ හැකියි: එක් active log එක 10 MB ඉක්මවූ විට rotate වෙනවා, පරණ compressed logs 7ක් දක්වා තබනවා, දිනකට වරක්ත් rotate කරනවා. මෙය PM2 global module එකක්; project dependencies වලට එකතු කරලා නැහැ.
+
+Log rotation එක එක වරක් setup කරන්න, bot එක run කරන Linux user එකෙන්ම (සාමාන්‍යයෙන් `ubuntu`; `sudo` භාවිත නොකර):
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+bash scripts/setup-pm2-logrotate.sh
+pm2 status
+pm2 conf | grep -A 12 -B 2 pm2-logrotate
+du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
+```
+
+මෙම log rotation setup එක current logs wipe කරන්නේවත් WhatsApp `session/` එකට අත තබන්නේවත් නැහැ.
+
+### Media cleanup update
+
+දැන් සෑම media job එකක්ම WhatsApp upload එක අවසන් වූ පසු (හෝ fail/cancel වූ පසු) downloaded source file එක සහ Baileys/OS temporary upload files දෙකම automatic ලෙස delete කරනවා. CineSubz job එකක් නම් Chrome process එකත් close කරලා එහි temporary profile එක ඉවත් කරලා පසුව temp folders clear කරනවා. Completed task references release කරලා Node.js GC එකත් request කරනවා. `session/` folder එකට කිසිම වෙනසක් කරන්නේ නැහැ. Linux/Node allocator එක freed RAM නැවත භාවිතයට තබාගත හැකි නිසා `.sys` එකේ RSS අගය හැම upload එකකින්ම file size එකට සමාන ලෙස අඩුවීම සහතික කළ නොහැකියි.
 
 ## v7.1 hotfix එකෙන් හදන Error එක
 
@@ -24,6 +55,21 @@ Quality number එක reply කළ විට `ReferenceError: index is not defin
 - `.du` download progress, speed සහ ETA පෙන්වනවා. WhatsApp upload percentage Baileys එකෙන් ලබාගත නොහැකි නිසා current destination, delivery index සහ upload stage පෙන්වනවා.
 - Baileys media upload එක සඳහා default 10-minute socket no-activity timeout එකක් සහ retry attempts 3ක් යොදා තිබෙනවා. ඒ නිසා socket/media host එක නිහඬව hang වුණොත් queue එක අසීමිත කාලයක් block නොවී error එකක් වාර්තා වෙනවා.
 - CineSubz links සඳහා `.cine <link>` command එක යොදාගන්න.
+
+
+### PM2 memory cleanup flag
+
+VPS එකේ bot එක දැනට PM2 හරහා `index.js` direct run කරනවා නම් explicit V8 GC enable කරන්න PM2 app එක එක වරක් recreate කරන්න. දැනට bot එකේ queue එක හිස් බව `.q` මඟින් තහවුරු කරලා, VPS terminal එකෙන්:
+
+```bash
+pm2 delete wa-bot
+cd ~/Oska-x-whatsApp-bot
+CHROME_NO_SANDBOX=1 pm2 start index.js --name wa-bot --time --node-args="--expose-gc"
+pm2 save
+pm2 status
+```
+
+මේක WhatsApp session folder එක delete කරන්නේ නැහැ. `session/` එක අත නොතබන්න.
 
 ## 1. VS Code / GitHub Update
 
@@ -62,7 +108,9 @@ pm2 status
 ```bash
 BACKUP="$HOME/wabot-code-backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP"
-cp -a index.js config.js handlers lib test package.json package-lock.json README.md "$BACKUP/"
+cp -a index.js config.js handlers lib test package.json README.md "$BACKUP/"
+if [ -f package-lock.json ]; then cp -a package-lock.json "$BACKUP/"; fi
+if [ -d session ]; then cp -a session "$BACKUP/"; fi
 echo "Backup created: $BACKUP"
 ```
 
@@ -77,18 +125,17 @@ pm2 stop wa-bot
 git status --short
 ```
 
-`package-lock.json` එකේ පමණක් VPS-local changes තිබුණොත්, backup කරලා tracked version එකට පමණක් ආපසු ගන්න:
+`package-lock.json` එක දැනටමත් තිබේ නම් එය backup එකේ තබාගන්න. නව package.json අනුව npm install එකෙන් lock file එක update වෙනවා.
 
 ```bash
-cp package-lock.json "$HOME/package-lock-before-cinesubz-v7-$(date +%Y%m%d-%H%M%S).json"
-git restore package-lock.json
+if [ -f package-lock.json ]; then cp package-lock.json "$HOME/package-lock-before-cinesubz-v7-$(date +%Y%m%d-%H%M%S).json"; fi
 ```
 
 ඉන්පසු:
 
 ```bash
 git pull --ff-only
-npm ci --omit=dev
+npm install --omit=dev
 npm test
 ```
 
@@ -184,7 +231,7 @@ Update එකෙන් පස්සේ bot එක start නොවුණොත්
 ```bash
 cd ~/Oska-x-whatsApp-bot
 cp -a "$BACKUP"/. .
-npm ci --omit=dev
+npm install --omit=dev
 pm2 restart wa-bot --update-env
 ```
 

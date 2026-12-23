@@ -1,6 +1,48 @@
-# Oska x WhatsApp Bot — CineSubz v7.1 Hotfix
+# Oska x WhatsApp Bot — CineSubz v7.4 Speed + Baileys Update
 
 A WhatsApp automation bot built with Baileys. It supports direct-file downloads, a single ordered download queue, CineSubz movie/episode/TV-season selection, disk-space checks, and owner-controlled clean restarts.
+
+## v7.4 speed and Baileys update
+
+- Pins the current Baileys stable release, `@whiskeysockets/baileys@7.3.0`, and uses the official default socket import. Baileys 7.3.0 includes media/reliability fixes and no public API removals; preserve a backup of `session/` before updating because this project is upgrading from 7.0.0.
+- Wraps the persisted Signal key store with `makeCacheableSignalKeyStore` to reduce repeated key-file disk reads during message encryption/decryption. It keeps the existing multi-file session on disk; the cache is in-memory and trades a small amount of RAM for less disk I/O.
+- During a TV season, downloads at most one next episode while the current episode is uploading. WhatsApp uploads remain strictly one-at-a-time, and the next episode is not sent until the current upload finishes.
+- Gives every episode its own private download workspace. A completed upload only deletes its own files, so it cannot remove a prefetched episode.
+- Separates `chrome-tmp/` from `baileys-tmp/`; the current upload's cleanup can no longer delete a Chrome profile used by the concurrent next-episode resolver.
+- Use `SEASON_PREFETCH=0` to disable next-episode prefetching. Default: enabled for consecutive tasks in the same season batch.
+
+## v7.3 storage cleanup update
+
+- Keeps every bot PM2 instance's downloads, Baileys encrypted-upload files and Chrome temporary profiles inside its own `temp/instance-*` folder.
+- Deletes the downloaded source and clears Baileys/OS temp files after each completed/failed/cancelled job; startup also removes abandoned instance folders only when the recorded process is no longer running (legacy PID-named folders are checked against their Node PID; unidentifiable ownerless PM2 folders are preserved safely).
+- Adds an installation script for PM2 log rotation: current logs rotate at 10 MB, up to seven compressed archives are retained, and a daily rotation is also configured. This prevents `~/.pm2/logs` from growing without a limit.
+- Keeps V8 reference release/GC after every job when Node runs with `--expose-gc`.
+
+### Configure PM2 log rotation once
+
+Run this as the same Linux user that owns and runs the bot (normally `ubuntu`; do not use `sudo`):
+
+```bash
+cd ~/Oska-x-whatsApp-bot
+bash scripts/setup-pm2-logrotate.sh
+```
+
+Check the module and disk usage:
+
+```bash
+pm2 status
+pm2 conf | grep -A 12 -B 2 pm2-logrotate
+du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
+```
+
+The log-rotation module is installed in PM2, not in this project's `package.json`, so `npm install` does not remove it.
+
+## v7.2 cleanup update
+
+- Removes the downloaded media file and isolated Baileys/OS temporary upload files after every WhatsApp media send attempt, including failed retries.
+- Closes the CineSubz Chrome process and removes its temporary profile after the downloaded file is ready, before the WhatsApp upload begins.
+- Clears both per-instance temp folders again in the job finalizer for success, failure and cancellation; startup/restart cleanup remains isolated to the current PM2 instance.
+- Releases completed task references and requests V8 garbage collection when Node is started with `--expose-gc`.
 
 ## v7.1 hotfix
 
@@ -11,10 +53,12 @@ A WhatsApp automation bot built with Baileys. It supports direct-file downloads,
 
 - Downloads files as a stream to disk instead of loading the whole file into RAM.
 - Checks free disk space before and during downloads. It also accounts for Baileys' temporary encrypted upload copy.
-- Processes one download/upload job at a time.
-- Keeps each PM2 instance's download and Baileys temporary files in separate folders.
+- Processes one WhatsApp upload at a time; season batches may prefetch exactly one next episode while the current upload runs.
+- Keeps each PM2 instance's downloads, Baileys upload temp files and Chrome profiles in separate folders, and prunes abandoned folders from stopped processes safely at startup.
+- After every successful, failed or cancelled media job, removes the downloaded file and clears the instance's Baileys/OS temp folder after each WhatsApp send attempt (including retries); CineSubz Chrome is closed and its temporary profile is removed before cleanup.
+- Drops completed job references and requests V8 garbage collection (when Node is started with `--expose-gc`) so unused upload/download buffers can be reclaimed.
 - CineSubz movie, individual episode and TV-series season quality menus.
-- TV-season episodes are queued, downloaded and uploaded one at a time in ascending order: `S01E01`, `S01E02`, `S01E03`, and so on.
+- TV-season episodes remain uploaded in ascending order (`S01E01`, `S01E02`, ...); while one uploads, only the immediate next episode can be downloaded in parallel.
 - Each season file is named with its season/episode number and is sent without a caption, quoted message, or per-file status text.
 - The bot owner can send one season to up to 20 WhatsApp phone numbers/JIDs/groups in one selection. Each episode is downloaded once and uploaded/encrypted once for the first reachable destination; the returned direct media payload is relayed to the remaining destinations without adding WhatsApp forwarding metadata. This is a raw media relay, not the normal Forward action, so it should not display a `Forwarded` label.
 - If raw media relay is unavailable or fails for one destination, that destination falls back to a normal direct media upload. Other destinations and later episodes continue.
@@ -38,6 +82,12 @@ Recommended minimum for normal use:
 - A domain is not required; the bot runs as a background process
 
 Large media files need disk space, not matching free RAM. While sending a file, the original download and Baileys' encrypted upload temporary copy can coexist. Keep roughly two times the largest file size plus the configured safety reserve free. The default reserve is 256 MB. For a 1.2 GB file, plan for about 2.7 GB free on the relevant filesystem.
+
+### Automatic file and memory cleanup
+
+Each episode has its own workspace under `temp/instance-<id>/downloads/`. Baileys/Node upload files use `baileys-tmp/`, while Chrome profiles use `chrome-tmp/`. A season can have the current source file uploading while only the next episode is being downloaded. Finishing an upload deletes only that task workspace; it never clears another episode workspace. Baileys temp files are cleared after each send attempt, Chrome is closed and its profile removed after URL resolution, and completed task references are released before V8 garbage collection is requested. The WhatsApp `session/` folder is never part of this cleanup.
+
+V8 garbage collection can reclaim unreachable JavaScript objects and Buffers, but Linux may keep freed memory in the Node process allocator for reuse; therefore the process RSS shown by `.sys` is not guaranteed to fall by the exact file size after each upload. The bot does not read the entire video into a single Buffer.
 
 ## 2. Connect to Ubuntu and install system packages
 
@@ -97,11 +147,11 @@ If the folder already exists, do not clone over it. Enter the existing project f
 
 ## 6. Install project dependencies
 
-Run this from the directory containing `package.json` and `package-lock.json`:
+Run this from the directory containing `package.json`. This update intentionally ships without the old lock file because it pinned Baileys 7.0.0; npm will generate a fresh lock file for 7.3.0:
 
 ```bash
 cd ~/Oska-x-whatsApp-bot
-npm ci --omit=dev
+npm install --omit=dev
 ```
 
 Check the important CineSubz dependency and browser:
@@ -113,7 +163,7 @@ google-chrome-stable --version
 
 `cheerio` is required to read CineSubz movie, show and episode pages. Chrome is required to resolve the final download URL. If either is missing, the CineSubz feature will fail before downloading.
 
-Keep `package.json` and `package-lock.json` together. Use `npm ci` to install the exact locked dependency versions. Do not independently replace the Baileys version on the live VPS without testing and backing up the WhatsApp `session/` folder first.
+After the first install, keep the newly generated `package-lock.json` together with `package.json` and commit both to your repository. Back up `session/` before upgrading Baileys; do not delete or overwrite it during the update.
 
 ## 7. First-time WhatsApp pairing
 
@@ -145,7 +195,7 @@ Install PM2 globally, then start the bot as the normal Ubuntu user:
 ```bash
 sudo npm install -g pm2
 cd ~/Oska-x-whatsApp-bot
-CHROME_NO_SANDBOX=1 pm2 start index.js --name wa-bot --time
+CHROME_NO_SANDBOX=1 pm2 start index.js --name wa-bot --time --node-args="--expose-gc"
 pm2 status
 pm2 logs wa-bot --lines 50
 ```
@@ -262,23 +312,30 @@ If `git status` shows local code changes, back them up or commit/stash them befo
 
 ```bash
 git pull --ff-only
-npm ci --omit=dev
+npm install --omit=dev
 npm test
 pm2 restart wa-bot --update-env
 pm2 logs wa-bot --lines 60
 ```
 
-If the lock file has local modifications and blocks the pull, back it up first, then restore only that generated lock file to the tracked version before pulling:
+If `package-lock.json` is already tracked in your own repository, commit your local lock-file update before pulling or back it up separately. Then run `npm install --omit=dev` so npm can reconcile the lock file with the pinned Baileys release.
+
+## 12. Disk space, temp files and PM2 logs
+
+Media temp files are removed automatically after each job. The startup cleanup also removes abandoned bot instance temp folders only when the owner PID is no longer alive; a live second bot instance is never cleaned. Do not manually remove the active `temp/instance-*` folder while a download/upload is in progress.
+
+PM2 stores logs in `~/.pm2/logs` by default. Configure rotation once with:
 
 ```bash
-cp package-lock.json "$HOME/package-lock-backup-$(date +%Y%m%d-%H%M%S).json"
-git restore package-lock.json
-git pull --ff-only
+cd ~/Oska-x-whatsApp-bot
+bash scripts/setup-pm2-logrotate.sh
+pm2 conf | grep -A 12 -B 2 pm2-logrotate
+du -sh ~/.pm2/logs ~/Oska-x-whatsApp-bot/temp 2>/dev/null
 ```
 
-Only use `git restore package-lock.json` if you are happy to discard the VPS-only lock-file change after backing it up. If there are source-code changes, handle those separately.
+The configured limits are 10 MB per active log before rotation, seven compressed rotated files retained, and an additional daily rotation. Rotated logs are retained for troubleshooting; the setup does not wipe current logs or delete your WhatsApp session.
 
-## 12. Disk space and large files
+### Disk space and large files
 
 The bot streams the source file to disk, so it does not need enough free RAM to hold the whole file. Swap does not increase disk capacity.
 
@@ -300,7 +357,7 @@ Run from the project directory:
 
 ```bash
 cd ~/Oska-x-whatsApp-bot
-npm ci --omit=dev
+npm install --omit=dev
 npm ls cheerio --depth=0
 pm2 restart wa-bot --update-env
 ```
@@ -358,7 +415,7 @@ Oska-x-whatsApp-bot/
 ├── index.js
 ├── config.js
 ├── package.json
-├── package-lock.json
+├── package-lock.json  # generated by npm install on first setup
 ├── README.md
 ├── handlers/
 │   ├── commandHandler.js
