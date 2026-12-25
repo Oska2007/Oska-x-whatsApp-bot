@@ -1,9 +1,3 @@
-## v7.5.2 – Sinhala filename compatibility
-
-- Bot එක queue/log/status තුළ මුල් Sinhala filename එක තබාගන්නවා.
-- WhatsApp වෙත යවන document metadata එකේ පමණක් ASCII-safe filename එකක් යොදනවා. Sinhala අකුරු තිබුණොත් English අකුරු/අංක/episode number සහ extension තබාගන්න උත්සාහ කරනවා; ASCII නමක් ඉතිරි නොවුණොත් `CineSubz-Video.ext` යොදනවා.
-- Original video bytes, codec, container, detected MIME type හෝ local download path වෙනස් කරන්නේ නැහැ.
-
 # WhatsApp Bot v7.5.1 – Downloads Cleanup & Restart Update (සිංහල)
 
 මෙම update එක `wa-bot` (Bot 1) එකේ disk cleanup සහ restart cleanup නිවැරදි කරයි. `wa-bot-2` හෝ `tipiz-admin` process එකට code එකෙන් කිසිම බලපෑමක් කරන්නේ නැහැ.
