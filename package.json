@@ -1,6 +1,6 @@
 {
   "name": "baileys-whatsapp-bot",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "WhatsApp Bot using Baileys Library",
   "main": "index.js",
   "type": "module",

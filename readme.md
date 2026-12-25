@@ -1,6 +1,13 @@
-# Oska x WhatsApp Bot — CineSubz v7.5.1 Disk Cleanup Hardening
+# Oska x WhatsApp Bot — CineSubz v7.5.2 Unicode Filename Compatibility
 
 A WhatsApp automation bot built with Baileys. This release hardens the Bot 1 temporary-storage lifecycle so an interrupted download/upload does not remain on disk after a PM2 restart.
+
+## v7.5.2 WhatsApp filename compatibility
+
+- Keeps the original Sinhala/Unicode file title inside the bot for queue status and logs.
+- Sends an ASCII-safe filename in WhatsApp document metadata when the source title contains Sinhala or other non-ASCII characters. Latin letters, digits, episode numbers and the verified extension are retained where possible; a safe `CineSubz-Video` fallback is used when the title contains no ASCII characters.
+- Does not rename or alter the downloaded media bytes, video codec, container or detected MIME type. The change is limited to the outgoing WhatsApp `fileName` metadata field.
+- Adds regression tests for Sinhala-only, mixed Sinhala/English and regular English filenames.
 
 ## v7.5.1 Downloads-folder cleanup and v7.5 restart hardening
 
